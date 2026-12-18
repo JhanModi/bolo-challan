@@ -1,0 +1,13 @@
+{
+  "name": "bolo-challan",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Voice billing (challan) PWA for a Gujarati flour mill. No build step, no paid services.",
+  "type": "module",
+  "scripts": {
+    "test": "node --test",
+    "build": "node scripts/build.mjs",
+    "serve": "python -m http.server 5173"
+  },
+  "license": "MIT"
+}

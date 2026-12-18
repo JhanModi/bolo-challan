@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+  <rect width="48" height="48" rx="14" fill="#9A3412"/>
+  <circle cx="24" cy="24" r="14" fill="#FBF3E4"/>
+  <circle cx="24" cy="24" r="9" fill="none" stroke="#E9D5B5" stroke-width="2"/>
+  <circle cx="24" cy="24" r="3.2" fill="#9A3412"/>
+  <rect x="33" y="11" width="4" height="10" rx="2" transform="rotate(40 35 16)" fill="#FBF3E4"/>
+</svg>
