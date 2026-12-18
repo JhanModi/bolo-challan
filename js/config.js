@@ -17,7 +17,7 @@ export const LOCK_AFTER_MS = 5 * 60 * 1000;
 // Google Drive backup. Paste the OAuth "Web application" client ID from Google
 // Cloud here (see PILOT.md, "Google Drive backup setup"). Empty = feature hidden.
 // A client ID is not a secret: it is safe to commit.
-export const GOOGLE_CLIENT_ID = '';
+export const GOOGLE_CLIENT_ID = '121061236630-iqr8ri5pmcj54hpi20hti4uv12n0p0b1.apps.googleusercontent.com';
 // Daily backup files kept in his Drive.
 export const DRIVE_KEEP = 30;
 // With Drive connected, remind him to back up after this many hours.
