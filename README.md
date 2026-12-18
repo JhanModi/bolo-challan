@@ -3,8 +3,9 @@
 Voice billing for a Gujarati flour mill. The owner says
 **"અઢીસો ચણાનો લોટ, બે કિલો ઘઉંનો લોટ"**, checks the two lines on screen and presses **Enter**.
 The app saves a numbered challan he can send on WhatsApp with a UPI QR code, and adds it to the monthly report.
+He can also say who is buying (**"રમેશભાઈ ખાતે"**): the app keeps each customer's ઉધાર (credit) balance, takes payments and sends WhatsApp reminders.
 
-**Status:** v0.3.0, hardened for a field pilot: data safety, PIN lock, Google Drive backup, first-run setup, in-app help, problem reports and pilot metrics. Not yet tested in the shop or with a real microphone. **Read [PILOT.md](PILOT.md) before handing it over.**
+**Status:** v0.4.0, hardened for a field pilot: customers and credit ledger, data safety, PIN lock, Google Drive backup, first-run setup, in-app help, problem reports and pilot metrics. Not yet tested in the shop or with a real microphone. **Read [PILOT.md](PILOT.md) before handing it over.**
 
 ## Run it
 
@@ -18,7 +19,7 @@ Then open http://localhost:5173. The first launch shows the setup screen. To fil
 npm test
 ```
 
-44 tests cover the parser, including every bug found in the pre-pilot review, plus money rounding, the monthly report, backup validation, UPI links, the offline file list, PIN hashing and the Drive upload rules. They need Node 18 or newer. There are no dependencies to install.
+63 tests cover the parser, including every bug found in the pre-pilot review, plus money rounding, the monthly report, backup validation, UPI links, the offline file list, PIN hashing, the Drive upload rules, customer-name matching across Gujarati and English spellings, and customer balances. They need Node 18 or newer. There are no dependencies to install.
 
 ## Deploy for ₹0
 
@@ -76,6 +77,13 @@ Voice needs HTTPS and Chrome. GitHub Pages provides HTTPS. **Keep the URL fixed:
 - **Void** keeps the record and leaves it out of reports.
 - The same item on two lines becomes one line on the challan.
 
+**Customers and ઉધાર (v0.4):**
+- **Saying the customer.** After the items he says the name on the same mic: "રમેશભાઈ" alone, with a payment word ("રમેશભાઈ ખાતે", "ઉધાર કિરણબેન", "રોકડા"), or in the same sentence as the order ("બે કિલો ઘઉં રમેશભાઈ ખાતે"). A payment word with no name sets the payment and asks for the name. The cart also has its own small mic and a searchable picker.
+- **Name matching** (`js/customers.js`) compares Gujarati and English spellings after transliteration, so "Ramesh" finds "રમેશભાઈ પટેલ". Honorifics (ભાઈ, બેન) and endings (નું, ને) are ignored, and a first name alone is enough when only one customer has it. A confident match is set straight away. Anything else asks **"નવો ગ્રાહક ઉમેરવો છે?"**, with the name filled in and close matches offered as one-tap choices. Two customers named Ramesh always ask. When he picks a customer for misheard words, those words become that customer's alias, unless they also sound like someone else.
+- **Dues** = the old balance from his paper ledger (entered once) + ઉધાર bills − payments received. A credit bill can't be saved without a customer. Each credit challan stores the balance before it, so the receipt, WhatsApp text and image show "પાછલું બાકી / કુલ બાકી" as they were that day. Voided bills and payments drop out of the balance and stay visible, struck through. "Due since" counts from the oldest unpaid bill.
+- **Customers screen:** total to collect, received and given on credit this month, and dues older than 30 days. The list sorts by dues, most recent, biggest buyers or name. Each customer's page has the balance, **જમા લો** (cash or UPI, any past date, with a WhatsApp receipt), a **WhatsApp reminder** with the amount and his UPI ID, a new bill for that customer, a call button, lifetime and monthly totals, the last 6 months, favourite items, payment mix, how often they come, and the ledger with a running balance.
+- Bills from v0.3 that had a typed customer name are linked to customer records the first time v0.4 opens. Backups include customers and payments, and older backup files still restore.
+
 **Access and Google backup (v0.3):**
 - **PIN lock:** a 4-digit PIN, asked when the app opens and after 5 minutes without use. It is stored only as a salted PBKDF2 hash, and after 5 wrong tries each further try waits 30 seconds. An 8-digit recovery code, shown once, resets it. Recovery is by code and not by Google on purpose: Chrome on his phone is already signed in to his Google account, so a Google reset would let anyone holding the phone through.
 - **Google Drive backup** (`js/gdrive.js`, no server): sign-in uses Google Identity Services' token flow, and backups go to the Drive **appDataFolder**, a hidden folder in *his* Drive that only this app can read. Each day has one gzipped file, and the newest 30 are kept. A phone with fewer bills than Drive never uploads over it and offers a restore instead, which also makes a new phone's first sign-in a one-tap recovery. Backups run from a tap (one a day, prompted by a banner) and quietly after each bill while Google's one-hour token lasts. Setup (a free OAuth client ID) is in [PILOT.md](PILOT.md) section 7. With no client ID, the feature is hidden.
@@ -84,7 +92,7 @@ Voice needs HTTPS and Chrome. GitHub Pages provides HTTPS. **Keep the URL fixed:
 **Production safeguards (v0.2):**
 - **Backups:** **Send backup** shares a `.txt` file through WhatsApp or Drive. Android's share sheet refuses `.json`; the content is JSON. A banner appears after 3 days without a backup. Restore checks the file, cleans any values that end up in the page, downloads a safety copy of the current data, then replaces everything in **one transaction**. Erase also downloads a safety copy first.
 - **Storage:** the app asks Chrome for persistent storage, and Settings shows whether it was granted.
-- **Offline and updates:** in production, the service worker serves every file from the installed version's cache, so all files always come from the same version and the app opens instantly on weak signal. A new version installs in the background as a complete set. A watchdog (`js/boot.js`) shows a reload screen if the app ever fails to start.
+- **Offline and updates:** in production, the service worker serves every file from the installed version's cache, so all files always come from the same version and the app opens instantly on weak signal. A new version installs in the background as a complete set. The app looks for one each time it comes back to the front, and restarts into it the next time it goes to the background, but never mid-bill. Settings shows `v<APP_VERSION> · <build hash>`. A watchdog (`js/boot.js`) shows a reload screen if the app ever fails to start.
 - **Problem reports:** **? → Report a problem** shares a `.txt` with the version, device, storage status, recent errors, and the last 60 spoken lines with all 3 speech guesses and what he saved.
 - **Pilot metrics** in the report: median time per bill, and how lines were added (voice, typed or tapped).
 - **Security:** a strict Content-Security-Policy (no inline scripts; only Google's sign-in and Drive API are allowed as outside sources), every value escaped when rendered, UPI IDs validated before a QR is drawn.
@@ -98,7 +106,8 @@ index.html            shell
 css/app.css           design system + layout (mobile first, desktop 2-column)
 js/parser.js          quantity grammar + catalog matching   <- the core
 js/catalog.js         default items, aliases, SAMPLE prices
-js/app.js             billing, history, report and settings screens
+js/app.js             billing, history, customers, report and settings screens
+js/customers.js       customer-name matching, dues, payments, customer analytics
 js/speech.js          Web Speech API wrapper
 js/challan.js         receipt, PNG image, WhatsApp text, UPI QR, print
 js/report.js          monthly numbers + charts + CSV + pilot metrics
@@ -114,7 +123,7 @@ js/i18n.js            Gujarati / English strings
 sw.js, manifest.webmanifest, icons/   PWA
 scripts/build.mjs     build to dist/ with a content-hashed service worker
 .github/workflows/pages.yml   test + build + deploy to GitHub Pages
-tests/                parser tests + app tests (44)
+tests/                parser, app and customer tests (63)
 PILOT.md              field-test guide
 ```
 
@@ -130,4 +139,4 @@ PILOT.md              field-test guide
 
 ## Next, only if he asks for them after 2–3 weeks of use
 
-Google Sheets backup · customer ledger (ઉધાર / khata) with monthly statements · end-of-day summary · stock in vs flour out.
+Monthly customer statements on WhatsApp · Google Sheets export · end-of-day summary · stock in vs flour out.

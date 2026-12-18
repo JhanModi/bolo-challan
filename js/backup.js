@@ -2,13 +2,14 @@
 // one tap and must survive WhatsApp. Android's share sheet refuses .json
 // files, so backups travel as .txt (the content is still JSON).
 import { APP_VERSION } from './config.js';
+import { sanitizeCustomers, sanitizePayments } from './customers.js';
 
 export const BACKUP_APP = 'bolo-challan';
 
-export function buildBackup({ settings, catalog, counter, challans, events }) {
+export function buildBackup({ settings, catalog, counter, challans, events, customers = [], payments = [] }) {
   return {
     app: BACKUP_APP, format: 1, appVersion: APP_VERSION, exportedAt: new Date().toISOString(),
-    settings, catalog, counter, challans, events,
+    settings, catalog, counter, challans, events, customers, payments,
   };
 }
 
@@ -32,6 +33,8 @@ export function validateBackup(data) {
     ...c,
     payment: PAYMENTS.includes(c.payment) ? c.payment : 'cash',
     customer: str(c.customer, 40),
+    customerId: str(c.customerId, 60) || undefined,
+    dueBefore: isNum(c.dueBefore) ? c.dueBefore : undefined,
     date: typeof c.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(c.date) ? c.date : dateKeyOf(c.ts),
     lines: c.lines.map((l) => ({ ...l, hue: Number(l.hue) || 0, gu: str(l.gu), en: str(l.en), unit: l.unit === 'pc' ? 'pc' : 'kg', itemId: str(l.itemId) })),
   }));
@@ -42,7 +45,10 @@ export function validateBackup(data) {
   const maxNo = challans.filter((c) => !c.demo).reduce((m, c) => Math.max(m, c.no), 0);
   const counter = Math.max(isNum(data.counter) ? data.counter : 0, maxNo); // never reuse a number
   const settings = data.settings && typeof data.settings === 'object' ? data.settings : {};
-  return { ok: true, data: { ...data, settings, challans, catalog, counter, events: Array.isArray(data.events) ? data.events.filter((e) => e && typeof e === 'object') : [] } };
+  // customers and payments arrived in v0.4: older backups have none (rebuilt from the bills' names)
+  const customers = sanitizeCustomers(data.customers);
+  const payments = sanitizePayments(data.payments);
+  return { ok: true, data: { ...data, settings, challans, catalog, counter, customers, payments, events: Array.isArray(data.events) ? data.events.filter((e) => e && typeof e === 'object') : [] } };
 }
 
 export function parseBackupText(text) {

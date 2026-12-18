@@ -1,7 +1,7 @@
 // Field diagnostics: you won't be standing in the shop when something breaks.
 // Errors are kept on the phone (last 50); "Report a problem" packs them with
 // app state into a text file he can send you on WhatsApp.
-import { APP_VERSION } from './config.js';
+import { APP_VERSION, BUILD } from './config.js';
 import * as db from './db.js';
 
 const MAX_ERRORS = 50;
@@ -25,7 +25,7 @@ export function installErrorHandlers(onError) {
   window.addEventListener('unhandledrejection', (e) => report('promise', e.reason?.message || e.reason, e.reason?.stack));
 }
 
-export async function buildDiagnostics({ note, settings, catalog, challans, events, defaultCatalog }) {
+export async function buildDiagnostics({ note, settings, catalog, challans, events, defaultCatalog, customers = [], payments = [] }) {
   const real = challans.filter((c) => !c.demo);
   const learned = catalog.map((c) => {
     const base = defaultCatalog.find((d) => d.id === c.id);
@@ -40,11 +40,11 @@ export async function buildDiagnostics({ note, settings, catalog, challans, even
     kind: 'bolo-challan-diagnostics',
     createdAt: new Date().toISOString(),
     note: note || '',
-    app: { version: APP_VERSION, url: location.href, standalone: matchMedia('(display-mode: standalone)').matches },
+    app: { version: APP_VERSION, build: BUILD, url: location.href, standalone: matchMedia('(display-mode: standalone)').matches },
     device: { ua: navigator.userAgent, lang: navigator.language, online: navigator.onLine, screen: `${screen.width}x${screen.height}`, speech: !!(window.SpeechRecognition || window.webkitSpeechRecognition) },
     storage: { persisted, usage: estimate?.usage, quota: estimate?.quota },
     settings: { shopName: settings.shopName, lang: settings.lang, speechLang: settings.speechLang, upiSet: !!settings.upiId, lastBackupAt: settings.lastBackupAt || null, pinOn: !!settings.pinHash, driveOn: !!settings.driveEmail, lastDriveAt: settings.lastDriveAt || null },
-    counts: { challans: real.length, voided: real.filter((c) => c.voided).length, demo: challans.length - real.length, events: events.length, lastChallanAt: real[0]?.ts || null },
+    counts: { challans: real.length, voided: real.filter((c) => c.voided).length, demo: challans.length - real.length, events: events.length, lastChallanAt: real[0]?.ts || null, customers: customers.filter((c) => !c.demo).length, payments: payments.filter((p) => !p.demo).length },
     learnedWords: learned,
     prices: catalog.map((c) => ({ id: c.id, price: c.price, active: c.active !== false })),
     recentLines: voice.map((e) => ({ ts: e.ts, source: e.source, heard: e.transcript, alts: e.alts, raw: e.raw, guess: e.guess, final: e.final, flagged: e.flagged, edited: e.edited })),

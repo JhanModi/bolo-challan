@@ -2,26 +2,30 @@
 import { DEFAULT_CATALOG } from './catalog.js';
 import { pickBestParse, resolveQuantity, tokenize, matchItem, CONFIDENT } from './parser.js';
 import * as db from './db.js';
-import { t, setLang, getLang } from './i18n.js';
-import { esc, money, amountOf, qtyText, itemName, pad, dateKey, dayLabel, timeText, monthText, dateTimeText } from './format.js';
+import { t, setLang, getLang, locale } from './i18n.js';
+import { esc, money, amountOf, qtyText, itemName, pad, dateKey, dayLabel, timeText, monthText, dateTimeText, dateText, agoText } from './format.js';
 import { icon, LOGO } from './icons.js';
 import { $, $$, toast, openSheet, topSheet, confirmDialog, download } from './ui.js';
 import { createRecognizer, speechSupported } from './speech.js';
 import { receiptHTML, shareChallan, challanImage, printChallan, validUpi } from './challan.js';
 import { computeReport, reportHTML, mountDailyChart, monthCSV } from './report.js';
 import { makeDemo } from './demo.js';
-import { APP_VERSION, BACKUP_REMIND_DAYS, DEMO_NO_BASE, MAX_BILL_MS, LOCK_AFTER_MS, DRIVE_REMIND_HOURS } from './config.js';
+import { APP_VERSION, BUILD, BACKUP_REMIND_DAYS, DEMO_NO_BASE, MAX_BILL_MS, LOCK_AFTER_MS, DRIVE_REMIND_HOURS } from './config.js';
 import { showLock, isLocked, pinIsOn, pinSettings, NO_PIN, newRecoveryCode, formatRecovery, checkSecret, keypadHTML, bindKeypad } from './lock.js';
 import * as drive from './gdrive.js';
 import { buildBackup, parseBackupText, shareTextFile } from './backup.js';
 import { installErrorHandlers, logError, buildDiagnostics } from './diagnostics.js';
+import {
+  readCustomerSpeech, looksLikeName, customerInOrder, matchCustomer, matchAny, sameName, tidyName, newCustomer, newPayment,
+  summarize, balanceOf, customerDetail, cleanPhone, waNumber, rupees, MAX_NAME,
+} from './customers.js';
 
 const DEFAULT_SETTINGS = {
   lang: 'gu', shopName: 'Flour Mill Store', phone: '', address: '', upiId: '', payee: '', speechLang: 'gu-IN',
   pricesEdited: false, setupDone: false, lastBackupAt: null, devMode: false,
   ...NO_PIN, driveEmail: null, lastDriveAt: null,
 };
-const VIEWS = ['bill', 'history', 'report', 'settings'];
+const VIEWS = ['bill', 'history', 'customers', 'report', 'settings'];
 const CART_KEY = 'bolo-cart-v1';
 const EXAMPLES = [
   'અઢીસો ચણાનો લોટ બે કિલો ઘઉંનો લોટ',
@@ -39,6 +43,13 @@ const state = {
   cart: loadCart(),
   challans: [],
   events: [],
+  customers: [],
+  payments: [],
+  custId: null,      // customer page open (#customers/<id>)
+  custQuery: '',
+  custSort: 'due',
+  ledgerAll: false,
+  ledgerLimit: 60,
   view: 'bill',
   month: { y: now.getFullYear(), m: now.getMonth() },
   query: '',
@@ -82,12 +93,13 @@ const buzz = (ms = 12) => { if (navigator.userActivation?.hasBeenActive) navigat
 const round3 = (n) => Math.round(n * 1000) / 1000;
 const realChallans = () => state.challans.filter((c) => !c.demo);
 
+function emptyCart() { return { lines: [], payment: 'cash', customer: '', customerId: null, startedAt: null }; }
 function loadCart() {
   try {
     const c = JSON.parse(localStorage.getItem(CART_KEY));
-    if (c && Array.isArray(c.lines)) return { payment: 'cash', customer: '', startedAt: null, ...c };
+    if (c && Array.isArray(c.lines)) return { ...emptyCart(), ...c };
   } catch { /* fresh cart */ }
-  return { lines: [], payment: 'cash', customer: '', startedAt: null };
+  return emptyCart();
 }
 const saveCart = () => { try { localStorage.setItem(CART_KEY, JSON.stringify(state.cart)); } catch { /* full: cart is not critical */ } };
 
@@ -112,6 +124,7 @@ async function init() {
   window.addEventListener('offline', renderStatus);
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
     navigator.serviceWorker.register('sw.js').catch((e) => logError('sw', e?.message, e?.stack));
+    watchUpdates();
   }
   state.persisted = await ensurePersistent();
 }
@@ -127,6 +140,37 @@ async function load() {
   lockApp(); // before anything is drawn: the lock screen covers the app
   renderShell();
   route();
+}
+
+// ---------------------------------------------------------------- updates
+// A new version installs itself in the background (sw.js), but the open page
+// keeps running the old code until it reloads, and an installed app that is only
+// ever resumed may not reload for days. So: look for a new version whenever the
+// app comes back to the front, and once one has taken over, restart quietly the
+// next time he leaves the app (the cart is kept). Never while a bill is saving,
+// a sheet is open, the mic is on, or Google's window or the share sheet is up
+// (those also send the app to the background).
+
+const UPDATE_CHECK_MS = 10 * 60 * 1000;
+let updateReady = false;
+let holds = 0;
+let lastUpdateCheck = Date.now();
+
+async function holdRestart(fn) { holds++; try { return await fn(); } finally { holds--; } }
+const safeToRestart = () => !holds && !state.saving && !driveBusy && !topSheet() && !rec?.active;
+
+function watchUpdates() {
+  const sw = navigator.serviceWorker;
+  let controlled = !!sw.controller; // the very first install also takes over: that isn't an update
+  sw.addEventListener('controllerchange', () => { if (controlled) updateReady = true; controlled = true; });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {
+      if (updateReady && safeToRestart()) location.reload();
+    } else if (Date.now() - lastUpdateCheck > UPDATE_CHECK_MS) {
+      lastUpdateCheck = Date.now();
+      sw.getRegistration().then((r) => r?.update()).catch(() => {});
+    }
+  });
 }
 
 // ---------------------------------------------------------------- PIN lock
@@ -221,6 +265,33 @@ function showRecoveryCode(code) {
 async function reloadData() {
   state.challans = (await db.getAll('challans')).sort((a, b) => b.ts - a.ts || b.no - a.no);
   state.events = await db.getAll('events');
+  state.customers = await db.getAll('customers');
+  state.payments = await db.getAll('payments');
+  await linkCustomers().catch((e) => logError('customers', e?.message, e?.stack));
+}
+
+/** Bills that name a customer who isn't saved (from before v0.4, or an old backup): save them as customers. */
+async function linkCustomers() {
+  const ids = new Set(state.customers.map((c) => c.id));
+  const orphans = state.challans.filter((c) => c.customer && (!c.customerId || !ids.has(c.customerId))).sort((a, b) => a.ts - b.ts);
+  if (!orphans.length) return;
+  const created = [];
+  const updated = [];
+  for (const ch of orphans) {
+    const pool = [...state.customers, ...created].filter((c) => !!c.demo === !!ch.demo);
+    let cust = pool.find((c) => sameName(c.name, ch.customer));
+    if (!cust) {
+      cust = newCustomer({ name: ch.customer, createdAt: ch.ts, demo: ch.demo });
+      if (!cust.name) continue;
+      created.push(cust);
+    }
+    updated.push({ ...ch, customerId: cust.id });
+  }
+  if (created.length) await db.putMany('customers', created);
+  if (updated.length) await db.putMany('challans', updated);
+  state.customers.push(...created);
+  const byNo = new Map(updated.map((c) => [c.no, c]));
+  state.challans = state.challans.map((c) => byNo.get(c.no) || c);
 }
 
 /** Ask the browser not to evict our IndexedDB under storage pressure. */
@@ -243,7 +314,7 @@ function renderFatal() {
 // ================================================================ shell + routing
 
 function renderShell() {
-  const nav = [['bill', 'bill', 'nav_bill'], ['history', 'receipt', 'nav_history'], ['report', 'chart', 'nav_report'], ['settings', 'sliders', 'nav_settings']];
+  const nav = [['bill', 'bill', 'nav_bill'], ['history', 'receipt', 'nav_history'], ['customers', 'users', 'nav_customers'], ['report', 'chart', 'nav_report'], ['settings', 'sliders', 'nav_settings']];
   $('#app').innerHTML = `
     <header class="topbar">
       <a class="brand" href="#bill" aria-label="${esc(t('app_name'))}">${LOGO}<span class="brand-text"><b class="brand-shop">${esc(state.settings.shopName)}</b><span class="brand-app">${esc(t('app_name'))}</span></span></a>
@@ -266,14 +337,17 @@ function route() {
   if (setup) {
     state.view = 'setup';
   } else {
-    const v = location.hash.replace('#', '');
+    const [v, arg] = location.hash.replace('#', '').split('/');
     state.view = VIEWS.includes(v) ? v : 'bill';
+    const id = v === 'customers' && arg ? decodeURIComponent(arg) : null;
+    if (id !== state.custId) { state.ledgerAll = false; state.ledgerLimit = 60; }
+    state.custId = id;
   }
   for (const name of [...VIEWS, 'setup']) $(`#view-${name}`).hidden = name !== state.view;
   $$('.tab').forEach((a) => a.setAttribute('aria-current', a.dataset.view === state.view ? 'page' : 'false'));
   document.body.dataset.view = state.view;
   if (rec?.active && state.view !== 'bill') rec.abort();
-  ({ bill: renderBill, history: renderHistory, report: renderReport, settings: renderSettings, setup: renderSetup })[state.view]();
+  ({ bill: renderBill, history: renderHistory, customers: renderCustomers, report: renderReport, settings: renderSettings, setup: renderSetup })[state.view]();
   window.scrollTo({ top: 0 });
 }
 
@@ -374,7 +448,7 @@ function productTiles(compact = false) {
 function renderCart() {
   const panel = $('#cart-panel');
   if (!panel) return;
-  const { lines, payment, customer } = state.cart;
+  const { lines, payment } = state.cart;
   const total = mergedLines(lines).reduce((s, m) => s + m.amount, 0);
   const pending = lines.filter(needsReview).length;
   shown = shownAmounts(lines);
@@ -394,9 +468,7 @@ function renderCart() {
       <div class="seg" role="radiogroup" aria-label="${esc(t('payment'))}">
         ${['cash', 'upi', 'credit'].map((p) => `<button class="seg-btn ${payment === p ? 'is-on' : ''}" role="radio" aria-checked="${payment === p}" data-action="payment" data-p="${p}">${esc(t('pay_' + p))}</button>`).join('')}
       </div>
-      <label class="field-inline ${payment === 'credit' && !customer.trim() ? 'is-required' : ''}">
-        ${icon('user', 16)}<input id="customer-input" type="text" maxlength="40" value="${esc(customer)}" placeholder="${esc(payment === 'credit' ? t('customer_required') : t('customer_ph'))}" aria-label="${esc(t('customer'))}" enterkeyhint="done" />
-      </label>
+      ${cartCustomerHTML()}
     </div>` : ''}
     <div class="savebar ${lines.length ? '' : 'is-empty'}">
       <div class="savebar-total"><span>${esc(t('total'))}</span><b>${money(total)}</b><small>${esc(t('items_count', { n: lines.length }))}</small></div>
@@ -405,9 +477,6 @@ function renderCart() {
         : `<button class="btn btn-save" data-action="save" ${lines.length ? '' : 'disabled'}>${icon('check', 20)}<span>${esc(t('save_challan'))}</span><kbd class="hide-touch">Enter</kbd></button>`}
     </div>`;
 
-  const cust = $('#customer-input');
-  cust?.addEventListener('input', (e) => { state.cart.customer = e.target.value; saveCart(); e.target.closest('.field-inline').classList.toggle('is-required', state.cart.payment === 'credit' && !e.target.value.trim()); });
-  cust?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); saveChallan(); } });
   saveCart();
 }
 
@@ -481,6 +550,9 @@ function lineHTML(l) {
 function markStarted() { if (!state.cart.lines.length) state.cart.startedAt = Date.now(); }
 
 function handleUtterance(alternatives, source) {
+  const said = customerFromSpeech(alternatives, source);
+  if (said === true) return;
+  if (said?.rest) alternatives = [said.rest]; // a saved customer was named inside the order
   const parse = pickBestParse(alternatives, state.catalog);
   if (!parse.lines.length) {
     setVoice('error', t('nothing_understood'), parse.transcript);
@@ -594,7 +666,7 @@ function removeLine(line) {
 
 function clearCart() {
   logDiscarded(state.cart.lines);
-  state.cart = { lines: [], payment: 'cash', customer: '', startedAt: null };
+  state.cart = emptyCart();
   renderCart();
 }
 
@@ -656,7 +728,7 @@ function openItemSheet(line) {
 }
 
 function openHelp() {
-  const steps = [['mic', 'help_1_t', 'help_1'], ['alert', 'help_2_t', 'help_2'], ['receipt', 'help_3_t', 'help_3'], ['ban', 'help_4_t', 'help_4'], ['shield', 'help_5_t', 'help_5'], ['lock', 'help_7_t', 'help_7'], ['bug', 'help_6_t', 'help_6']];
+  const steps = [['mic', 'help_1_t', 'help_1'], ['alert', 'help_2_t', 'help_2'], ['receipt', 'help_3_t', 'help_3'], ['ban', 'help_4_t', 'help_4'], ['users', 'help_8_t', 'help_8'], ['shield', 'help_5_t', 'help_5'], ['lock', 'help_7_t', 'help_7'], ['bug', 'help_6_t', 'help_6']];
   const s = openSheet({
     title: t('help_title'),
     body: `<ol class="help-list">${steps.map(([ic, h, b], i) => `<li><span class="help-ico">${icon(ic, 20)}</span><div><b>${esc(t(h))}</b> ${esc(t(b))}
@@ -676,7 +748,7 @@ function openProblemSheet() {
   s.el.querySelector('[data-act="send"]').addEventListener('click', async () => {
     const d = await buildDiagnostics({
       note: s.el.querySelector('#problem-note').value.trim(), settings: state.settings, catalog: state.catalog,
-      challans: state.challans, events: state.events, defaultCatalog: DEFAULT_CATALOG,
+      challans: state.challans, events: state.events, defaultCatalog: DEFAULT_CATALOG, customers: state.customers, payments: state.payments,
     });
     const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
     const res = await shareTextFile(`bolo-challan-problem-${stamp}.txt`, JSON.stringify(d, null, 1), `${state.settings.shopName} · ${t('report_problem')}`);
@@ -695,24 +767,37 @@ function setVoice(mode, status, live) {
   $('#mic').setAttribute('aria-label', mode === 'listening' ? t('mic_listening') : t('mic_idle'));
 }
 
-function toggleMic() {
-  if (!speechSupported()) { toast(t('mic_unsupported_hint')); $('#order-input')?.focus(); return; }
+let voiceFor = 'order'; // 'order' (main mic) or 'customer' (mic next to the customer)
+const custListening = (on) => $$('.cust-mic').forEach((b) => b.classList.toggle('is-listening', on));
+
+function toggleMic(target = 'order') {
+  if (!speechSupported()) { toast(t('mic_unsupported_hint')); if (target === 'order') $('#order-input')?.focus(); else openCustomerPicker(); return; }
   if (!rec) {
     rec = createRecognizer({
       lang: state.settings.speechLang,
-      onStart: () => { buzz(); setVoice('listening', t('mic_listening')); },
-      onInterim: (txt) => setVoice('listening', t('mic_listening'), txt),
-      onFinal: (alts) => { if (state.view === 'bill') handleUtterance(alts, 'voice'); },
+      onStart: () => {
+        buzz();
+        const forCustomer = voiceFor === 'customer';
+        setVoice('listening', t(forCustomer ? 'customer_listening' : 'mic_listening'));
+        custListening(forCustomer);
+      },
+      onInterim: (txt) => setVoice('listening', t(voiceFor === 'customer' ? 'customer_listening' : 'mic_listening'), txt),
+      onFinal: (alts) => {
+        if (state.view !== 'bill') return;
+        if (voiceFor === 'customer') customerFromSpeech(alts, 'voice', { direct: true });
+        else handleUtterance(alts, 'voice');
+      },
       onError: (code) => {
         if (code === 'aborted') return;
         const k = { 'not-allowed': 'mic_denied', 'service-not-allowed': 'mic_denied', 'no-speech': 'mic_nospeech', network: 'mic_network', 'audio-capture': 'mic_denied' }[code] || 'mic_error';
         if (k === 'mic_error') logError('speech', code);
         setVoice('error', t(k));
       },
-      onEnd: () => { const c = $('#voice-card'); if (c?.dataset.state === 'listening') setVoice('idle', t('mic_idle')); },
+      onEnd: () => { custListening(false); const c = $('#voice-card'); if (c?.dataset.state === 'listening') setVoice('idle', t('mic_idle')); },
     });
   }
   if (rec.active) { rec.stop(); return; }
+  voiceFor = target;
   rec.setLang(state.settings.speechLang);
   rec.start();
 }
@@ -725,7 +810,12 @@ async function saveChallan() {
   if (!lines.length) { toast(t('cart_empty_body')); return; }
   const pending = lines.find(needsReview);
   if (pending) { toast(t('review_first', { n: lines.filter(needsReview).length }), 'error'); renderCart(); scrollToLine(pending.uid); return; }
-  if (state.cart.payment === 'credit' && !state.cart.customer.trim()) { toast(t('customer_required'), 'error'); $('#customer-input')?.focus(); return; }
+  // a name typed before v0.4 (or left unsaved): it must be a saved customer first
+  if (state.cart.customer && !customerById(state.cart.customerId)) {
+    if (!(await linkCartName())) return;
+  }
+  if (state.cart.payment === 'credit' && !customerById(state.cart.customerId)) { toast(t('customer_required'), 'error'); openCustomerPicker(); return; }
+  if (state.saving) return;
 
   state.saving = true;
   const btn = $('[data-action="save"]');
@@ -740,9 +830,16 @@ async function saveChallan() {
     const took = state.cart.startedAt ? ts - state.cart.startedAt : null;
     const challan = {
       ts, date: dateKey(ts), lines: chLines, total: chLines.reduce((s, l) => s + l.amount, 0),
-      payment: state.cart.payment, customer: state.cart.customer.trim(), voided: false,
+      payment: state.cart.payment, customer: '', voided: false,
       durationMs: took > 0 && took <= MAX_BILL_MS ? took : null, sources, v: APP_VERSION,
     };
+    const cust = customerById(state.cart.customerId);
+    if (cust) {
+      challan.customer = cust.name;
+      challan.customerId = cust.id;
+      // credit bills show what was already due, like the paper bill book
+      if (challan.payment === 'credit') challan.dueBefore = balanceOf(cust, state.challans, state.payments);
+    }
     const events = lines.filter((l) => l.source !== 'tap').map((l) => ({
       ts, source: l.source, transcript: l.transcript, alts: l.heardAlts, raw: l.raw, words: l.words, guess: l.guess,
       final: { itemId: l.itemId, qty: l.qty }, flagged: l.flagged,
@@ -751,7 +848,7 @@ async function saveChallan() {
     const saved = await db.saveChallan(challan, events);
     state.challans.unshift(saved);
     state.events.push(...events.map((e) => ({ ...e, challanNo: saved.no })));
-    state.cart = { lines: [], payment: 'cash', customer: '', startedAt: null };
+    state.cart = emptyCart();
     buzz([10, 40, 10]);
     renderCart();
     renderToday();
@@ -774,6 +871,7 @@ function showChallan(ch, justSaved = false) {
     body: `
       ${justSaved ? `<div class="saved-banner">${icon('check', 18)} ${esc(t('saved'))}</div>` : ''}
       <div class="receipt-wrap">${receiptHTML(ch, state.settings)}</div>
+      ${customerById(ch.customerId) ? customerLinkHTML(customerById(ch.customerId)) : ''}
       <div class="share-row">
         <button class="btn btn-wa" data-act="share">${icon('chat', 18)} ${esc(t('share_whatsapp'))}</button>
         <button class="btn btn-ghost" data-act="image">${icon('image', 18)} ${esc(t('share_image'))}</button>
@@ -793,6 +891,7 @@ function showChallan(ch, justSaved = false) {
     const act = b.dataset.act;
     try {
       if (act === 'next') s.close('next');
+      if (act === 'customer') { s.close('customer'); location.hash = `#customers/${encodeURIComponent(ch.customerId)}`; }
       if (act === 'share') await shareChallan(ch, state.settings);
       if (act === 'image') download(`challan-${pad(ch.no)}.png`, await challanImage(ch, state.settings));
       if (act === 'print') printChallan(ch, state.settings);
@@ -814,6 +913,7 @@ async function voidChallan(ch, sheet) {
   renderToday();
   scheduleDriveSync();
   if (state.view === 'history') renderHistoryList();
+  if (state.view === 'customers') renderCustomers();
 }
 
 // ================================================================ HISTORY view
@@ -837,7 +937,7 @@ function renderHistoryList() {
   const q = state.query.trim().toLowerCase();
   const qNo = q.replace(/^#?0*/, '');
   const list = !q ? state.challans : state.challans.filter((c) =>
-    (qNo && String(c.no).includes(qNo)) || (c.customer || '').toLowerCase().includes(q) ||
+    (qNo && String(c.no).includes(qNo)) || custName(c).toLowerCase().includes(q) ||
     c.lines.some((l) => (l.gu || '').toLowerCase().includes(q) || (l.en || '').toLowerCase().includes(q)));
   if (!state.challans.length) {
     el.innerHTML = `<div class="empty card">${icon('receipt', 32)}<h3>${esc(t('no_challans'))}</h3><p>${esc(t('no_challans_body'))}</p><a class="btn btn-primary" href="#bill">${icon('mic', 18)} ${esc(t('nav_bill'))}</a></div>`;
@@ -858,7 +958,7 @@ function renderHistoryList() {
           <span class="hist-no">${pad(c.no)}</span>
           <span class="hist-main">
             <span class="hist-items">${esc(c.lines.map((l) => `${getLang() === 'en' ? l.en : l.gu} ${qtyText(l.qty, l.unit)}`).join(' · '))}</span>
-            <span class="hist-sub">${esc(timeText(c.ts))} <span class="badge badge-${esc(c.payment)}">${esc(t('pay_' + c.payment))}</span>${c.customer ? ` ${esc(c.customer)}` : ''}${c.voided ? ` <span class="badge badge-void">${esc(t('voided'))}</span>` : ''}${c.demo ? ` <span class="badge badge-demo">${esc(t('demo_badge'))}</span>` : ''}</span>
+            <span class="hist-sub">${esc(timeText(c.ts))} <span class="badge badge-${esc(c.payment)}">${esc(t('pay_' + c.payment))}</span>${custName(c) ? ` ${esc(custName(c))}` : ''}${c.voided ? ` <span class="badge badge-void">${esc(t('voided'))}</span>` : ''}${c.demo ? ` <span class="badge badge-demo">${esc(t('demo_badge'))}</span>` : ''}</span>
           </span>
           <span class="hist-amt">${money(c.total)}</span>
         </button>`).join('')}</div></div>`;
@@ -991,7 +1091,7 @@ function renderSetup() {
         <div class="cat-list">${priceRows(true)}</div>
       </section>
       <button class="btn btn-primary btn-lg btn-block" data-action="setup-done">${icon('check', 20)} ${esc(t('setup_start'))}</button>
-      <p class="foot muted small">Bolo Challan v${APP_VERSION}</p>
+      <p class="foot muted small">Bolo Challan v${APP_VERSION} · ${BUILD}</p>
     </div>`;
   bindSettingsInputs($('#view-setup'));
 }
@@ -1110,7 +1210,7 @@ function renderSettings() {
         </div>
         <div class="sub-block"><button class="btn btn-danger-ghost" data-action="reset">${icon('trash', 18)} ${esc(t('reset_all'))}</button></div>
       </section>` : ''}
-      <button class="foot muted small version-btn" data-action="version-tap">Bolo Challan v${APP_VERSION} · ₹0 stack · offline-first</button>
+      <button class="foot muted small version-btn" data-action="version-tap">Bolo Challan v${APP_VERSION} · ${BUILD} · ₹0 stack · offline-first</button>
     </div>`;
 
   bindSettingsInputs($('#view-settings'));
@@ -1171,19 +1271,556 @@ function openItemEditor(id) {
   });
 }
 
+// ================================================================ CUSTOMERS
+
+const customerById = (id) => (id ? state.customers.find((c) => c.id === id) : null);
+/** The name to show for a bill: the customer's current name (renamed since?), else the name on the bill. */
+const custName = (ch) => customerById(ch.customerId)?.name || ch.customer || '';
+const dueText = (due) => (due > 0 ? t('due_n', { n: money(due) }) : due < 0 ? t('advance_n', { n: money(-due) }) : t('no_due'));
+const hueOf = (id) => { let h = 7; for (const ch of String(id)) h = (h * 31 + ch.charCodeAt(0)) % 360; return h; };
+function initial(name) {
+  const s = String(name || '').trim();
+  if (!s) return '?';
+  if (typeof Intl !== 'undefined' && Intl.Segmenter) return [...new Intl.Segmenter().segment(s)][0].segment.toUpperCase();
+  return s[0].toUpperCase();
+}
+const avatarHTML = (c, cls = '') => `<span class="avatar ${cls}" style="--h:${hueOf(c.id)}" aria-hidden="true">${esc(initial(c.name))}</span>`;
+
+function refreshCustomerViews() {
+  if (state.view === 'customers') renderCustomers();
+  if (state.view === 'bill') renderCart();
+}
+
+// ---------------------------------------------------------------- in the bill
+
+function cartCustomerHTML() {
+  const c = customerById(state.cart.customerId);
+  const due = c ? balanceOf(c, state.challans, state.payments) : 0;
+  const needed = state.cart.payment === 'credit' && !c;
+  const listening = rec?.active && voiceFor === 'customer';
+  let text;
+  if (c) text = `<b>${esc(c.name)}</b><small class="${due > 0 ? 'due' : ''}">${esc(dueText(due))}</small>`;
+  else if (state.cart.customer) text = `<b>${esc(state.cart.customer)}</b><small>${esc(t('customer_unsaved'))}</small>`;
+  else text = `<span class="ph">${esc(t(needed ? 'customer_required' : 'customer_ph'))}</span>`;
+  return `<div class="cust-cart ${needed ? 'is-required' : ''}">
+    <button class="cust-cart-pick" data-action="customer-pick">${c ? avatarHTML(c, 'avatar-sm') : icon('user', 18)}<span class="cust-cart-text">${text}</span></button>
+    ${c || state.cart.customer ? `<button class="icon-btn" data-action="customer-clear" aria-label="${esc(t('remove'))}">${icon('x', 18)}</button>` : ''}
+    ${speechSupported() ? `<button class="icon-btn cust-mic ${listening ? 'is-listening' : ''}" data-action="customer-mic" aria-label="${esc(t('customer_say'))}">${icon('mic', 20)}</button>` : ''}
+  </div>`;
+}
+
+function setCartCustomer(c, { quiet = false } = {}) {
+  state.cart.customerId = c.id;
+  state.cart.customer = c.name;
+  saveCart();
+  buzz(15);
+  if (state.view === 'bill') { renderCart(); setVoice('done', t('customer'), c.name); }
+  if (!quiet) {
+    const due = balanceOf(c, state.challans, state.payments);
+    toast(due > 0 ? `${c.name} · ${t('due_n', { n: money(due) })}` : c.name, 'ok');
+  }
+}
+
+/**
+ * Customer words in what he said. Returns true (handled: it was a name or a
+ * payment word), { rest } (a saved customer was named inside an order: rest is
+ * the order), or false (an ordinary order).
+ * direct: from the mic next to the customer box, so it is a name whatever it sounds like.
+ */
+function customerFromSpeech(alternatives, source, { direct = false } = {}) {
+  const reads = alternatives.map(readCustomerSpeech);
+  const r = reads.find((x) => x.keyword && x.name && !x.qty) || reads[0];
+  if (!direct && r.qty) {
+    // "બે કિલો ઘઉં રમેશભાઈ ખાતે": only a sure match on a saved customer is taken out of the order
+    const hit = customerInOrder(alternatives[0], state.customers, state.catalog);
+    if (!hit) return false;
+    if (r.payment) state.cart.payment = r.payment;
+    setCartCustomer(hit.customer, { quiet: true });
+    return { rest: hit.rest };
+  }
+  if (direct || r.keyword) {
+    if (r.payment) state.cart.payment = r.payment;
+    const names = (direct ? reads : reads.filter((x) => !x.qty)).map((x) => x.name).filter(looksLikeName);
+    if (!names.length) {
+      renderCart();
+      if (r.payment) { buzz(15); setVoice('done', t('pay_set', { p: t('pay_' + r.payment) })); } else setVoice('error', t('nothing_understood'), alternatives[0]);
+      if (state.cart.payment === 'credit' && !customerById(state.cart.customerId)) toast(t('customer_say_now'));
+      return true;
+    }
+    resolveSpokenName(names);
+    return true;
+  }
+  // no customer word: an order, unless it is plainly a name (no quantity, no item)
+  const names = reads.filter((x) => !x.qty).map((x) => x.name).filter(looksLikeName);
+  if (!names.length) return false;
+  const parse = pickBestParse(alternatives, state.catalog);
+  const itemish = parse.lines.find((l) => l.itemId || l.parsedQty);
+  const m = matchAny(names, state.customers);
+  if (itemish) {
+    // a weak item guess with no quantity loses to a sure customer match
+    if (m.confident && !itemish.parsedQty && m.top.score > (itemish.score || 0)) { setCartCustomer(m.top.customer); return true; }
+    return false;
+  }
+  resolveSpokenName(names, m);
+  return true;
+}
+
+/** A sure match is used; anything else is asked: one of these, or a new customer? */
+function resolveSpokenName(names, m = matchAny(names, state.customers)) {
+  if (m.confident) { setCartCustomer(m.top.customer); return; }
+  const heard = names[0];
+  setVoice('done', t('heard'), heard);
+  const candidates = m.candidates.filter((x) => x.score >= 0.62).slice(0, 3).map((x) => x.customer);
+  openCustomerForm({ name: tidyName(heard), heard, candidates }).then((c) => { if (c) setCartCustomer(c); });
+}
+
+/**
+ * He picked a saved customer after the voice heard another spelling: remember it
+ * for next time. Not when the words also fit someone else ("રમેશભાઈ" with two
+ * Rameshes must keep asking).
+ */
+function learnCustomerAlias(c, heard) {
+  const w = tidyName(heard);
+  if (!w || sameName(w, c.name) || (c.aliases || []).some((a) => sameName(a, w))) return;
+  if (matchCustomer(w, state.customers.filter((x) => x.id !== c.id)).candidates.some((x) => x.score >= 0.62)) return;
+  const save = (aliases) => {
+    const next = { ...customerById(c.id), aliases, updatedAt: Date.now() };
+    state.customers = state.customers.map((x) => (x.id === c.id ? next : x));
+    db.put('customers', next).catch((e) => logError('db', e?.message, e?.stack));
+  };
+  save([...(c.aliases || []), w].slice(-20));
+  // after the "customer set" toast, so this one (with Undo) is the one he sees
+  setTimeout(() => toast(t('customer_learned', { w, name: c.name }), 'ok', { label: t('undo'), onClick: () => save((customerById(c.id).aliases || []).filter((a) => a !== w)) }), 50);
+}
+
+/** A typed name from before v0.4 left in the cart: link it to a saved customer (asking if it's new). */
+async function linkCartName() {
+  const name = state.cart.customer;
+  const exact = state.customers.find((c) => sameName(c.name, name));
+  const c = exact || await openCustomerForm({
+    name: tidyName(name), heard: name,
+    candidates: matchCustomer(name, state.customers).candidates.filter((x) => x.score >= 0.62).slice(0, 3).map((x) => x.customer),
+  });
+  if (!c) return null;
+  setCartCustomer(c, { quiet: true });
+  return c;
+}
+
+/** Rows for a search: names/phones containing the text first, then names that sound alike. */
+function searchCustomers(q, sums) {
+  const recent = (c) => sums.get(c.id)?.lastTs || c.createdAt || 0;
+  if (!q) return [...state.customers].sort((a, b) => recent(b) - recent(a)).map((c) => ({ c, strong: false }));
+  const ql = q.toLowerCase();
+  const qd = q.replace(/\D/g, '');
+  const hits = state.customers.filter((c) => c.name.toLowerCase().includes(ql) || (c.aliases || []).some((a) => a.toLowerCase().includes(ql))
+    || (qd.length >= 3 && (c.phone || '').replace(/\D/g, '').includes(qd)));
+  const m = matchCustomer(q, state.customers);
+  const alike = m.candidates.filter((x) => x.score >= 0.6 && !hits.includes(x.customer));
+  return [...hits.map((c) => ({ c, strong: true })), ...alike.map((x) => ({ c: x.customer, strong: m.confident && x === m.top }))];
+}
+
+function customerRowHTML(c, s, { attr = 'data-action="open-customer"', month = false } = {}) {
+  const due = s?.balance || 0;
+  const days = s?.dueSince ? Math.floor((Date.now() - s.dueSince) / DAY) : 0;
+  const sub = [c.phone, month && s?.monthTotal ? `${t('kpi_this_month')} ${money(s.monthTotal)}` : s?.lastTs ? t('last_visit', { d: agoText(s.lastTs) }) : t('never_bought')].filter(Boolean).join(' · ');
+  return `<button class="cust-item" ${attr} data-id="${esc(c.id)}">
+    ${avatarHTML(c)}
+    <span class="cust-main"><span class="cust-name"><b>${esc(c.name)}</b>${c.demo ? ` <span class="badge badge-demo">${esc(t('demo_badge'))}</span>` : ''}</span><span class="cust-sub">${esc(sub)}</span></span>
+    <span class="cust-due ${due > 0 ? 'is-due' : due < 0 ? 'is-adv' : 'is-clear'}">${due ? money(Math.abs(due)) : icon('check', 16)}${due > 0 && days >= 1 ? `<small class="${days >= 30 ? 'old' : ''}">${esc(t('due_since', { n: days }))}</small>` : due < 0 ? `<small>${esc(t('payment_entry'))}</small>` : ''}</span>
+  </button>`;
+}
+
+function openCustomerPicker() {
+  const sums = summarize(state.customers, state.challans, state.payments);
+  const s = openSheet({
+    title: t('customer_pick'),
+    className: 'sheet-picker',
+    body: `
+      <div class="picker-top">
+        <label class="search-box">${icon('search', 18)}<input id="cust-q" type="search" placeholder="${esc(t('customer_search'))}" aria-label="${esc(t('customer_search'))}" autocomplete="off" enterkeyhint="go" ${matchMedia('(pointer: fine)').matches ? 'autofocus' : ''} /></label>
+        ${speechSupported() ? `<button class="btn btn-soft picker-mic" data-mic aria-label="${esc(t('customer_say'))}">${icon('mic', 20)}</button>` : ''}
+      </div>
+      <div class="cust-pick-list card hist-card"></div>`,
+  });
+  const input = s.el.querySelector('#cust-q');
+  const list = s.el.querySelector('.cust-pick-list');
+  let rows = [];
+  const draw = () => {
+    const q = input.value.trim();
+    rows = searchCustomers(q, sums).slice(0, 60);
+    list.innerHTML = `<button class="cust-item cust-item-new" data-new>${icon('plus', 20)}<span class="cust-main"><b>${esc(q ? `${t('customer_new')}: ${tidyName(q)}` : t('customer_new'))}</b></span></button>
+      ${rows.map(({ c }) => customerRowHTML(c, sums.get(c.id), { attr: 'data-pick' })).join('')}`;
+  };
+  const pick = (c) => { s.close('ok'); setCartCustomer(c); };
+  const createNew = () => {
+    const name = tidyName(input.value);
+    s.close('new');
+    openCustomerForm({ name }).then((c) => { if (c) setCartCustomer(c); });
+  };
+  list.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-pick], [data-new]');
+    if (!b) return;
+    if (b.hasAttribute('data-new')) createNew();
+    else { const c = customerById(b.dataset.id); if (c) pick(c); }
+  });
+  input.addEventListener('input', draw);
+  input.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    const q = input.value.trim();
+    const exact = rows.find(({ c }) => sameName(c.name, q));
+    const strong = rows.filter((r) => r.strong);
+    if (exact) pick(exact.c);
+    else if (strong.length === 1) pick(strong[0].c);
+    else if (q && !rows.length) createNew();
+  });
+  s.el.querySelector('[data-mic]')?.addEventListener('click', () => { s.close('mic'); toggleMic('customer'); });
+  draw();
+}
+
+/**
+ * New customer (also "is this a new customer?" after the voice heard a name
+ * that isn't saved) or edit. Resolves with the customer, or null if cancelled.
+ */
+function openCustomerForm({ existing = null, name = '', heard = '', candidates = [] } = {}) {
+  return new Promise((resolve) => {
+    let result = null;
+    const c = existing || { name, phone: '', opening: 0, aliases: [] };
+    const used = existing && (state.challans.some((ch) => ch.customerId === existing.id) || state.payments.some((p) => p.customerId === existing.id));
+    const s = openSheet({
+      title: existing ? t('customer_edit') : heard ? t('customer_new_q') : t('customer_new'),
+      body: `
+        ${heard ? `<p class="confirm-msg">${esc(t('customer_not_found', { name: tidyName(heard) }))}</p>` : ''}
+        ${candidates.length ? `<div class="cust-cands"><div class="rv-q">${esc(t('customer_maybe'))}</div><div class="chips">
+          ${candidates.map((x) => `<button type="button" class="chip chip-pick" data-pick="${esc(x.id)}">${avatarHTML(x, 'avatar-xs')} ${esc(x.name)}</button>`).join('')}</div></div>` : ''}
+        <form class="item-form" autocomplete="off">
+          <label class="field"><span>${esc(t('customer_name'))}</span><input name="name" maxlength="${MAX_NAME}" value="${esc(c.name)}" ${!existing && !heard ? 'autofocus' : ''} /></label>
+          <label class="field"><span>${esc(t('customer_phone'))}</span><input name="phone" type="tel" inputmode="tel" maxlength="16" value="${esc(c.phone || '')}" /></label>
+          <label class="field"><span>${esc(t('customer_opening'))}</span><input name="opening" type="number" inputmode="numeric" step="1" value="${c.opening ? esc(c.opening) : ''}" /><small class="muted">${esc(t('customer_opening_hint'))}</small></label>
+          ${existing ? `<label class="field"><span>${esc(t('customer_aliases'))}</span><input name="aliases" maxlength="400" value="${esc((c.aliases || []).join(', '))}" /><small class="muted">${esc(t('customer_aliases_hint'))}</small></label>` : ''}
+          <div class="row-actions">
+            ${existing && !used ? `<button type="button" class="btn btn-danger-ghost" data-del>${icon('trash', 18)} ${esc(t('delete'))}</button>` : `<button type="button" class="btn btn-ghost" data-close>${esc(t('cancel'))}</button>`}
+            <button type="submit" class="btn btn-primary" data-primary>${icon('check', 18)} ${esc(existing ? t('save') : t('customer_save_new'))}</button>
+          </div>
+        </form>`,
+      onClose: () => resolve(result),
+    });
+    const form = s.el.querySelector('form');
+    s.el.querySelectorAll('[data-pick]').forEach((b) => b.addEventListener('click', () => {
+      const x = customerById(b.dataset.pick);
+      if (!x) return;
+      if (heard) learnCustomerAlias(x, heard);
+      result = customerById(x.id);
+      s.close('ok');
+    }));
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const f = new FormData(form);
+      const nm = tidyName(f.get('name'));
+      if (!nm) { toast(t('name_required'), 'error'); form.querySelector('[name="name"]').focus(); return; }
+      const rawPhone = String(f.get('phone') || '').trim();
+      const phone = cleanPhone(rawPhone);
+      if (rawPhone && !phone) { toast(t('phone_invalid'), 'error'); form.querySelector('[name="phone"]').focus(); return; }
+      const opening = rupees(f.get('opening') || 0);
+      if (Math.abs(opening) > 10000000) { toast(t('amount_invalid'), 'error'); return; }
+      if (!existing) {
+        const twin = state.customers.find((x) => sameName(x.name, nm));
+        if (twin) {
+          // the same name twice is almost always the same person; a second Ramesh gets a surname
+          if (await confirmDialog(t('customer_exists', { name: twin.name }), { ok: t('customer_same') })) { result = twin; s.close('ok'); }
+          return;
+        }
+      }
+      let saved;
+      if (existing) {
+        const aliases = [...new Set(String(f.get('aliases') || '').split(/[,\n]/).map(tidyName).filter(Boolean))].slice(0, 20);
+        saved = { ...existing, name: nm, phone, opening, aliases, updatedAt: Date.now() };
+      } else {
+        saved = newCustomer({ name: nm, phone, opening });
+      }
+      try { await db.put('customers', saved); } catch (err) { logError('db', err?.message, err?.stack); toast(t('error_toast'), 'error'); return; }
+      state.customers = existing ? state.customers.map((x) => (x.id === saved.id ? saved : x)) : [...state.customers, saved];
+      if (state.cart.customerId === saved.id) { state.cart.customer = saved.name; saveCart(); }
+      result = saved;
+      s.close('ok');
+      toast(t('customer_saved'), 'ok');
+      scheduleDriveSync();
+      refreshCustomerViews();
+    });
+    s.el.querySelector('[data-del]')?.addEventListener('click', async () => {
+      if (!(await confirmDialog(t('customer_delete_q', { name: existing.name }), { ok: t('delete'), danger: true }))) return;
+      await db.remove('customers', [existing.id]);
+      state.customers = state.customers.filter((x) => x.id !== existing.id);
+      if (state.cart.customerId === existing.id) { state.cart.customerId = null; state.cart.customer = ''; saveCart(); }
+      s.close('del');
+      toast(t('customer_deleted'), 'ok');
+      scheduleDriveSync();
+      if (state.view === 'customers') { if (state.custId === existing.id) location.hash = '#customers'; else renderCustomers(); }
+    });
+  });
+}
+
+function customerLinkHTML(c) {
+  return `<button class="cust-link" data-act="customer">${avatarHTML(c, 'avatar-sm')}<span><b>${esc(c.name)}</b><small>${esc(dueText(balanceOf(c, state.challans, state.payments)))}</small></span>${icon('right', 18)}</button>`;
+}
+
+// ---------------------------------------------------------------- customers page
+
+function renderCustomers() {
+  const c = customerById(state.custId);
+  if (state.custId && !c) { state.custId = null; history.replaceState(null, '', '#customers'); }
+  if (c) renderCustomerDetail(c);
+  else renderCustomerList();
+}
+
+function renderCustomerList() {
+  const sums = summarize(state.customers, state.challans, state.payments);
+  const d = new Date();
+  const monthStart = new Date(d.getFullYear(), d.getMonth(), 1).getTime();
+  const owing = [...sums.values()].filter((s) => s.balance > 0);
+  const totalDue = owing.reduce((a, s) => a + s.balance, 0);
+  const received = state.payments.filter((p) => !p.voided && p.ts >= monthStart).reduce((a, p) => a + p.amount, 0);
+  const creditMonth = state.challans.filter((c) => !c.voided && c.payment === 'credit' && c.ts >= monthStart).reduce((a, c) => a + c.total, 0);
+  const old = owing.filter((s) => s.dueSince && Date.now() - s.dueSince >= 30 * DAY).length;
+  const sorts = [['due', 'sort_due'], ['recent', 'sort_recent'], ['top', 'sort_top'], ['name', 'sort_name']];
+  $('#view-customers').innerHTML = `
+    <div class="page">
+      <div class="page-head">
+        <div><h1>${esc(t('customers_title'))}</h1><p class="muted">${esc(t('customers_n', { n: state.customers.length }))}</p></div>
+        <button class="btn btn-primary" data-action="customer-new">${icon('plus', 18)} ${esc(t('customer_new'))}</button>
+      </div>
+      ${state.customers.length ? `
+      <div class="kpis">
+        <div class="kpi kpi-hero"><span class="kpi-label">${esc(t('total_due'))}</span><span class="kpi-value">${money(totalDue)}</span><span class="kpi-note">${esc(t('due_customers', { n: owing.length }))}</span></div>
+        <div class="kpi"><span class="kpi-label">${esc(t('month_received'))}</span><span class="kpi-value">${money(received)}</span></div>
+        <div class="kpi"><span class="kpi-label">${esc(t('month_credit'))}</span><span class="kpi-value">${money(creditMonth)}</span></div>
+        <div class="kpi"><span class="kpi-label">${esc(t('old_dues'))}</span><span class="kpi-value ${old ? 'is-warn' : ''}">${old}</span></div>
+      </div>
+      <div class="cust-tools">
+        <label class="search-box">${icon('search', 18)}<input id="cust-search" type="search" value="${esc(state.custQuery)}" placeholder="${esc(t('customer_search'))}" aria-label="${esc(t('customer_search'))}" autocomplete="off" /></label>
+        <div class="seg seg-sm" role="radiogroup" aria-label="sort">${sorts.map(([k, l]) => `<button class="seg-btn ${state.custSort === k ? 'is-on' : ''}" role="radio" aria-checked="${state.custSort === k}" data-action="cust-sort" data-s="${k}">${esc(t(l))}</button>`).join('')}</div>
+      </div>
+      <div id="cust-list"></div>` : `
+      <div class="empty card">${icon('users', 32)}<h3>${esc(t('no_customers'))}</h3><p>${esc(t('no_customers_body'))}</p>
+        <button class="btn btn-primary" data-action="customer-new">${icon('plus', 18)} ${esc(t('customer_new'))}</button></div>`}
+    </div>`;
+  $('#cust-search')?.addEventListener('input', (e) => { state.custQuery = e.target.value; drawCustomerRows(sums); });
+  drawCustomerRows(sums);
+}
+
+function drawCustomerRows(sums) {
+  const el = $('#cust-list');
+  if (!el) return;
+  const q = state.custQuery.trim();
+  const list = searchCustomers(q, sums).map((r) => r.c);
+  if (!q) {
+    const s = (c) => sums.get(c.id);
+    const recent = (c) => s(c).lastTs || c.createdAt || 0;
+    const by = {
+      due: (a, b) => s(b).balance - s(a).balance || recent(b) - recent(a),
+      recent: (a, b) => recent(b) - recent(a),
+      top: (a, b) => s(b).monthTotal - s(a).monthTotal || s(b).total - s(a).total,
+      name: (a, b) => a.name.localeCompare(b.name, locale()),
+    };
+    list.sort(by[state.custSort] || by.due);
+  }
+  el.innerHTML = list.length
+    ? `<div class="card hist-card">${list.slice(0, 300).map((c) => customerRowHTML(c, sums.get(c.id), { month: state.custSort === 'top' })).join('')}</div>`
+    : `<div class="empty">${esc(t('no_results'))}</div>`;
+}
+
+const monthShort = ({ y, m }) => new Date(y, m, 1).toLocaleDateString(locale(), { month: 'short' });
+
+function renderCustomerDetail(c) {
+  const d = customerDetail(c, state.challans, state.payments);
+  const bal = d.balance;
+  const days = d.dueSince ? Math.floor((Date.now() - d.dueSince) / DAY) : 0;
+  const maxMonth = Math.max(...d.months.map((m) => m.total), 1);
+  const maxItem = d.items[0]?.amount || 1;
+  const payTotal = d.pay.cash + d.pay.upi + d.pay.credit;
+  const ledger = d.ledger.filter((e) => state.ledgerAll || e.kind !== 'bill' || e.ref.payment === 'credit');
+  const shownRows = ledger.slice(0, state.ledgerLimit);
+  const since = d.firstTs && d.firstTs < (c.createdAt || Infinity) ? d.firstTs : c.createdAt;
+  $('#view-customers').innerHTML = `
+  <div class="page cust-page">
+    <a class="back-link" href="#customers">${icon('left', 18)} ${esc(t('customers_title'))}</a>
+    <section class="card cust-hero">
+      <div class="cust-id">
+        ${avatarHTML(c, 'avatar-lg')}
+        <div class="cust-id-text">
+          <h1>${esc(c.name)}${c.demo ? ` <span class="badge badge-demo">${esc(t('demo_badge'))}</span>` : ''}</h1>
+          <p class="muted">${c.phone ? `<a href="tel:${esc(c.phone)}">${esc(c.phone)}</a> · ` : ''}${since ? esc(t('customer_since', { d: dateText(since) })) : ''}</p>
+        </div>
+        <button class="btn btn-ghost btn-sm" data-action="customer-edit" data-id="${esc(c.id)}">${icon('pencil', 16)} ${esc(t('edit'))}</button>
+      </div>
+      <div class="due-box ${bal > 0 ? 'is-due' : bal < 0 ? 'is-adv' : 'is-clear'}">
+        <span class="due-label">${esc(t(bal > 0 ? 'balance_due' : bal < 0 ? 'balance_advance' : 'balance_clear'))}</span>
+        <span class="due-value">${money(Math.abs(bal))}</span>
+        <span class="due-note">${esc([bal > 0 && days >= 1 ? t('due_since', { n: days }) : '', d.lastPaidTs ? t('last_paid', { d: agoText(d.lastPaidTs) }) : ''].filter(Boolean).join(' · '))}</span>
+      </div>
+      <div class="cust-actions">
+        <button class="btn btn-primary" data-action="payment-new" data-id="${esc(c.id)}">${icon('wallet', 18)} ${esc(t('take_payment'))}</button>
+        ${c.phone && bal > 0 ? `<button class="btn btn-wa" data-action="customer-remind" data-id="${esc(c.id)}">${icon('chat', 18)} ${esc(t('remind_wa'))}</button>` : ''}
+        <button class="btn btn-ghost" data-action="customer-bill" data-id="${esc(c.id)}">${icon('plus', 18)} ${esc(t('new_bill_for'))}</button>
+        ${c.phone ? `<a class="btn btn-ghost" href="tel:${esc(c.phone)}">${icon('phone', 18)} ${esc(t('call'))}</a>` : ''}
+      </div>
+    </section>
+
+    <div class="kpis kpis-2">
+      <div class="kpi"><span class="kpi-label">${esc(t('kpi_all_time'))}</span><span class="kpi-value">${money(d.total)}</span><span class="kpi-note">${esc(t('challans_n', { n: d.count }))}</span></div>
+      <div class="kpi"><span class="kpi-label">${esc(t('kpi_this_month'))}</span><span class="kpi-value">${money(d.monthTotal)}</span><span class="kpi-note">${esc(t('prev_month_n', { n: money(d.prevMonthTotal) }))}</span></div>
+      <div class="kpi"><span class="kpi-label">${esc(t('kpi_avg_bill'))}</span><span class="kpi-value">${money(d.avg)}</span></div>
+      <div class="kpi"><span class="kpi-label">${esc(t('kpi_rhythm'))}</span><span class="kpi-value kpi-text">${d.avgGapDays ? esc(t('every_n_days', { n: d.avgGapDays })) : '—'}</span>${d.lastTs ? `<span class="kpi-note">${esc(t('last_visit', { d: agoText(d.lastTs) }))}</span>` : ''}</div>
+    </div>
+
+    <div class="report-grid">
+      <section class="card">
+        <div class="card-head"><h3>${icon('chart', 18)} ${esc(t('months_6'))}</h3></div>
+        <div class="mbars">${d.months.map((m) => `
+          <div class="mbar"><span class="mbar-label">${esc(monthShort(m))}</span><span class="bar-track"><span class="bar-fill" style="width:${(m.total / maxMonth) * 100}%"></span></span><span class="mbar-val">${money(m.total)}</span></div>`).join('')}
+        </div>
+        ${payTotal ? `<h4 class="sub-h">${esc(t('pay_mix'))}</h4>
+        <div class="mbars">${['cash', 'upi', 'credit'].filter((k) => d.pay[k]).map((k) => `
+          <div class="mbar"><span class="mbar-label"><span class="badge badge-${k}">${esc(t('pay_' + k))}</span></span><span class="bar-track"><span class="bar-fill bar-${k}" style="width:${(d.pay[k] / payTotal) * 100}%"></span></span><span class="mbar-val">${Math.round((d.pay[k] / payTotal) * 100)}%</span></div>`).join('')}
+        </div>` : ''}
+      </section>
+      <section class="card">
+        <div class="card-head"><h3>${icon('tag', 18)} ${esc(t('fav_items'))}</h3></div>
+        ${d.items.length ? `<table class="tbl tbl-items">
+          <thead><tr><th>${esc(t('item'))}</th><th class="num">${esc(t('qty'))}</th><th class="num">${esc(t('amount'))}</th></tr></thead>
+          <tbody>${d.items.slice(0, 8).map((it) => `
+            <tr><td><span class="item-cell"><span class="dot" style="--h:${Number(it.hue) || 0}"></span>${esc(getLang() === 'en' ? it.en || it.gu : it.gu || it.en)}</span><small class="muted">${esc(t('times_n', { n: it.times }))}</small></td>
+            <td class="num">${esc(qtyText(it.qty, it.unit))}</td>
+            <td class="num">${money(it.amount)}<span class="bar-track bar-mini"><span class="bar-fill" style="width:${(it.amount / maxItem) * 100}%"></span></span></td></tr>`).join('')}
+          </tbody></table>` : `<p class="muted">${esc(t('never_bought'))}</p>`}
+      </section>
+    </div>
+
+    <section class="card">
+      <div class="card-head"><h3>${icon('receipt', 18)} ${esc(t('ledger'))}</h3>
+        <div class="seg seg-sm" role="radiogroup">
+          <button class="seg-btn ${state.ledgerAll ? '' : 'is-on'}" role="radio" aria-checked="${!state.ledgerAll}" data-action="ledger-mode" data-m="dues">${esc(t('ledger_dues'))}</button>
+          <button class="seg-btn ${state.ledgerAll ? 'is-on' : ''}" role="radio" aria-checked="${state.ledgerAll}" data-action="ledger-mode" data-m="all">${esc(t('ledger_all'))}</button>
+        </div>
+      </div>
+      ${shownRows.length ? `<div class="ledger">${shownRows.map(ledgerRowHTML).join('')}</div>` : `<p class="muted">${esc(t('ledger_empty'))}</p>`}
+      ${ledger.length > shownRows.length ? `<button class="btn btn-ghost btn-block" data-action="ledger-more">${esc(t('show_more'))}</button>` : ''}
+    </section>
+  </div>`;
+}
+
+function ledgerRowHTML(e) {
+  const when = `<span class="lg-date"><b>${esc(dateText(e.ts))}</b>${e.kind === 'opening' ? '' : `<small>${esc(timeText(e.ts))}</small>`}</span>`;
+  const run = e.delta ? `<small>${esc(dueText(e.balance))}</small>` : '';
+  if (e.kind === 'opening') {
+    return `<div class="lg-row">${when}<span class="lg-main"><b>${esc(t('opening_entry'))}</b></span><span class="lg-amt ${e.delta > 0 ? 'plus' : 'minus'}">${e.delta > 0 ? '+' : '−'}${money(e.amount)}${run}</span></div>`;
+  }
+  if (e.kind === 'payment') {
+    const p = e.ref;
+    return `<button class="lg-row ${p.voided ? 'is-void' : ''}" data-action="payment-open" data-id="${esc(p.id)}" ${p.voided ? 'disabled' : ''}>${when}
+      <span class="lg-main"><span class="lg-title"><b>${esc(t('payment_entry'))}</b> <span class="badge badge-${p.mode === 'upi' ? 'upi' : 'cash'}">${esc(t(p.mode === 'upi' ? 'pay_upi' : 'pay_cash'))}</span>${p.voided ? ` <span class="badge badge-void">${esc(t('voided'))}</span>` : ''}</span>${p.note ? `<small>${esc(p.note)}</small>` : ''}</span>
+      <span class="lg-amt minus">−${money(p.amount)}${run}</span></button>`;
+  }
+  const ch = e.ref;
+  const pay = ['cash', 'upi', 'credit'].includes(ch.payment) ? ch.payment : 'cash';
+  return `<button class="lg-row ${ch.voided ? 'is-void' : ''}" data-action="open-challan" data-no="${Number(ch.no)}">${when}
+    <span class="lg-main"><span class="lg-title"><b>${esc(t('challan'))} ${pad(ch.no)}</b> <span class="badge badge-${pay}">${esc(t('pay_' + pay))}</span>${ch.voided ? ` <span class="badge badge-void">${esc(t('voided'))}</span>` : ''}</span>
+      <small>${esc(ch.lines.map((l) => `${getLang() === 'en' ? l.en : l.gu} ${qtyText(l.qty, l.unit)}`).join(' · '))}</small></span>
+    <span class="lg-amt ${e.delta > 0 ? 'plus' : ''}">${e.delta > 0 ? '+' : ''}${money(ch.total)}${run}</span></button>`;
+}
+
+// ---------------------------------------------------------------- payments (જમા)
+
+function openPaymentSheet(c) {
+  const due = balanceOf(c, state.challans, state.payments);
+  const today = dateKey();
+  const quick = due > 0 ? [due, ...[5000, 2000, 1000, 500].filter((a) => a < due).slice(0, 2)] : [];
+  let mode = 'cash';
+  const s = openSheet({
+    title: t('payment_title', { name: c.name }),
+    body: `<form class="item-form pay-form" autocomplete="off">
+      <div class="pay-due ${due > 0 ? 'is-due' : ''}"><span>${esc(t(due > 0 ? 'balance_due' : due < 0 ? 'balance_advance' : 'balance_clear'))}</span><b>${money(Math.abs(due))}</b></div>
+      <label class="field"><span>${esc(t('amount_rs'))}</span><input name="amount" type="number" inputmode="numeric" min="1" step="1" autofocus /></label>
+      ${quick.length ? `<div class="chips">${quick.map((a, i) => `<button type="button" class="chip" data-amt="${a}">${esc(i === 0 ? t('pay_full', { n: money(a) }) : money(a))}</button>`).join('')}</div>` : ''}
+      <div class="field"><span>${esc(t('pay_how'))}</span><div class="seg" role="radiogroup">
+        <button type="button" class="seg-btn is-on" role="radio" aria-checked="true" data-mode="cash">${esc(t('pay_cash'))}</button>
+        <button type="button" class="seg-btn" role="radio" aria-checked="false" data-mode="upi">${esc(t('pay_upi'))}</button></div></div>
+      <div class="form-row">
+        <label class="field"><span>${esc(t('date'))}</span><input name="date" type="date" value="${today}" max="${today}" /></label>
+        <label class="field"><span>${esc(t('note_opt'))}</span><input name="note" maxlength="120" /></label>
+      </div>
+      <div class="row-actions"><button type="button" class="btn btn-ghost" data-close>${esc(t('cancel'))}</button>
+        <button type="submit" class="btn btn-primary" data-primary>${icon('check', 18)} ${esc(t('payment_save'))}</button></div>
+    </form>`,
+  });
+  const form = s.el.querySelector('form');
+  const amountEl = form.querySelector('[name="amount"]');
+  form.querySelectorAll('[data-amt]').forEach((b) => b.addEventListener('click', () => { amountEl.value = b.dataset.amt; amountEl.focus(); }));
+  form.querySelectorAll('[data-mode]').forEach((b) => b.addEventListener('click', () => {
+    mode = b.dataset.mode;
+    form.querySelectorAll('[data-mode]').forEach((x) => { x.classList.toggle('is-on', x === b); x.setAttribute('aria-checked', x === b); });
+  }));
+  let busy = false;
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (busy) return;
+    const f = new FormData(form);
+    const amount = rupees(f.get('amount'));
+    if (!(amount > 0) || amount > 10000000) { toast(t('amount_invalid'), 'error'); amountEl.focus(); return; }
+    if (amount > Math.max(due, 0) && !(await confirmDialog(t('payment_more', { n: money(Math.max(due, 0)) }), { ok: t('payment_save') }))) return;
+    const day = String(f.get('date') || today);
+    // an older payment from the paper book keeps its day (at noon); today's gets the time now
+    const ts = day === today || !/^\d{4}-\d{2}-\d{2}$/.test(day) ? Date.now() : Math.min(Date.now(), new Date(`${day}T12:00:00`).getTime());
+    busy = true;
+    const p = newPayment({ customerId: c.id, amount, ts, mode, note: f.get('note'), demo: c.demo });
+    try { await db.put('payments', p); } catch (err) { busy = false; logError('db', err?.message, err?.stack); toast(t('error_toast'), 'error'); return; }
+    state.payments.push(p);
+    s.close('ok');
+    const left = Math.max(balanceOf(c, state.challans, state.payments), 0);
+    toast(t('payment_done', { amt: money(amount), due: money(left) }), 'ok', c.phone
+      ? { label: 'WhatsApp', onClick: () => openWhatsApp(c.phone, t('paid_text', { name: c.name, amt: money(amount), due: money(left), shop: state.settings.shopName })) }
+      : null);
+    buzz([10, 40, 10]);
+    scheduleDriveSync();
+    refreshCustomerViews();
+  });
+}
+
+async function voidPayment(p) {
+  if (p.voided) return;
+  if (!(await confirmDialog(t('payment_void_q', { amt: money(p.amount), d: dateText(p.ts) }), { ok: t('void'), danger: true }))) return;
+  const v = { ...p, voided: true, voidedAt: Date.now() };
+  await db.put('payments', v);
+  state.payments = state.payments.map((x) => (x.id === v.id ? v : x));
+  toast(t('payment_voided'), 'ok');
+  scheduleDriveSync();
+  refreshCustomerViews();
+}
+
+function openWhatsApp(phone, text) {
+  window.open(`https://wa.me/${waNumber(phone)}?text=${encodeURIComponent(text)}`, '_blank', 'noopener');
+}
+
+function remindCustomer(c) {
+  const due = balanceOf(c, state.challans, state.payments);
+  const upi = validUpi(state.settings.upiId) ? `\nUPI: ${state.settings.upiId}` : '';
+  openWhatsApp(c.phone, t('remind_text', { name: c.name, shop: state.settings.shopName, due: money(due) }) + upi);
+}
+
 // ---------------------------------------------------------------- data safety
 
 async function currentBackup() {
   return buildBackup({
     settings: state.settings, catalog: state.catalog, counter: await db.getMeta('counter', 0),
     challans: await db.getAll('challans'), events: await db.getAll('events'),
+    customers: await db.getAll('customers'), payments: await db.getAll('payments'),
   });
 }
 
 async function sendBackup() {
   const data = await currentBackup();
   const n = data.challans.filter((c) => !c.demo).length;
-  const res = await shareTextFile(`bolo-challan-backup-${dateKey()}.txt`, JSON.stringify(data), `${state.settings.shopName} · backup ${dateKey()} · ${n}`);
+  const res = await holdRestart(() => shareTextFile(`bolo-challan-backup-${dateKey()}.txt`, JSON.stringify(data), `${state.settings.shopName} · backup ${dateKey()} · ${n}`));
   if (res === 'cancelled') return;
   state.settings.lastBackupAt = Date.now();
   await persistSettings();
@@ -1215,8 +1852,9 @@ async function restoreFromText(text, { confirmed = false } = {}) {
     challans: data.challans,
     events: data.events.map(({ id, ...e }) => e),
     meta: { counter: data.counter, settings, catalog: data.catalog },
+    customers: data.customers, payments: data.payments,
   });
-  state.cart = { lines: [], payment: 'cash', customer: '', startedAt: null };
+  state.cart = emptyCart();
   saveCart();
   toast(t('restored'), 'ok');
   await load();
@@ -1230,6 +1868,7 @@ let syncTimer = null;
 function driveError(err) {
   const m = err?.message || '';
   if (m === 'popup_closed' || m === 'access_denied') { toast(t('drive_cancelled')); return; }
+  if (m === 'popup_failed_to_open') { toast(t('drive_popup'), 'error'); return; } // usually a slow first load: the next tap works
   logError('drive', m, err?.stack);
   toast(!navigator.onLine || m === 'gis-load' ? t('drive_offline') : m === 'scope-denied' ? t('drive_denied') : t('drive_error'), 'error');
 }
@@ -1244,7 +1883,7 @@ function scheduleDriveSync() {
 async function driveConnect() {
   if (!navigator.onLine) { toast(t('drive_offline'), 'error'); return; }
   try {
-    await drive.signIn(null);
+    await holdRestart(() => drive.signIn(null));
     state.settings.driveEmail = await drive.accountEmail();
     await persistSettings();
   } catch (err) { driveError(err); return; }
@@ -1287,7 +1926,7 @@ async function driveRestore() {
   if (!navigator.onLine) { toast(t('drive_offline'), 'error'); return; }
   let files;
   try {
-    await drive.signIn(state.settings.driveEmail);
+    await holdRestart(() => drive.signIn(state.settings.driveEmail));
     if (!state.settings.driveEmail) state.settings.driveEmail = await drive.accountEmail();
     files = await drive.listBackups();
   } catch (err) { driveError(err); return; }
@@ -1330,7 +1969,9 @@ async function driveDisconnect() {
 
 async function loadDemo() {
   await removeDemo();
-  const { challans, events } = makeDemo(state.catalog, DEMO_NO_BASE);
+  const { challans, events, customers, payments } = makeDemo(state.catalog, DEMO_NO_BASE);
+  await db.putMany('customers', customers);
+  await db.putMany('payments', payments);
   await db.putMany('challans', challans);
   await db.putMany('events', events);
   await reloadData();
@@ -1344,6 +1985,9 @@ async function removeDemo() {
   await db.remove('challans', all.filter((c) => c.demo).map((c) => c.no));
   const evs = await db.getAll('events');
   await db.remove('events', evs.filter((e) => e.demo).map((e) => e.id));
+  await db.remove('payments', (await db.getAll('payments')).filter((p) => p.demo).map((p) => p.id));
+  await db.remove('customers', (await db.getAll('customers')).filter((c) => c.demo).map((c) => c.id));
+  if (customerById(state.cart.customerId)?.demo) { state.cart.customerId = null; state.cart.customer = ''; saveCart(); }
 }
 
 async function clearDemo() {
@@ -1357,8 +2001,8 @@ async function clearDemo() {
 async function resetAll() {
   if (!(await confirmDialog(t('reset_confirm'), { ok: t('erase'), danger: true }))) return;
   await downloadSafetyCopy();
-  await db.clearStores(['challans', 'events', 'meta']);
-  state.cart = { lines: [], payment: 'cash', customer: '', startedAt: null };
+  await db.clearStores(['challans', 'events', 'meta', 'customers', 'payments']);
+  state.cart = emptyCart();
   localStorage.removeItem(CART_KEY);
   toast(t('erased'), 'ok');
   await load();
@@ -1383,7 +2027,11 @@ const ACTIONS = {
   example: (a) => handleUtterance([a.dataset.text], 'text'),
   'tap-item': (a) => openQtySheet(a.dataset.id, null),
   'clear-cart': () => clearCart(),
-  payment: (a) => { state.cart.payment = a.dataset.p; renderCart(); if (a.dataset.p === 'credit') $('#customer-input')?.focus(); },
+  payment: (a) => {
+    state.cart.payment = a.dataset.p;
+    renderCart();
+    if (a.dataset.p === 'credit' && !customerById(state.cart.customerId)) openCustomerPicker(); // credit needs a customer
+  },
   save: () => saveChallan(),
   'goto-review': () => { const p = state.cart.lines.find(needsReview); if (p) scrollToLine(p.uid); },
   'set-item': (a, line) => { if (line) { setLineItem(line, a.dataset.id); renderCart(); } },
@@ -1425,6 +2073,19 @@ const ACTIONS = {
   'drive-backup': () => driveBackup(),
   'drive-restore': () => driveRestore(),
   'drive-disconnect': () => driveDisconnect(),
+  'customer-pick': () => openCustomerPicker(),
+  'customer-mic': () => toggleMic('customer'),
+  'customer-clear': () => { state.cart.customerId = null; state.cart.customer = ''; renderCart(); },
+  'customer-new': () => openCustomerForm({}).then((c) => { if (c) location.hash = `#customers/${encodeURIComponent(c.id)}`; }),
+  'open-customer': (a) => { location.hash = `#customers/${encodeURIComponent(a.dataset.id)}`; },
+  'customer-edit': (a) => { const c = customerById(a.dataset.id); if (c) openCustomerForm({ existing: c }); },
+  'customer-bill': (a) => { const c = customerById(a.dataset.id); if (c) { setCartCustomer(c, { quiet: true }); location.hash = '#bill'; } },
+  'customer-remind': (a) => { const c = customerById(a.dataset.id); if (c) remindCustomer(c); },
+  'payment-new': (a) => { const c = customerById(a.dataset.id); if (c) openPaymentSheet(c); },
+  'payment-open': (a) => { const p = state.payments.find((x) => x.id === a.dataset.id); if (p) voidPayment(p); },
+  'cust-sort': (a) => { state.custSort = a.dataset.s; renderCustomers(); },
+  'ledger-mode': (a) => { state.ledgerAll = a.dataset.m === 'all'; state.ledgerLimit = 60; renderCustomers(); },
+  'ledger-more': () => { state.ledgerLimit += 60; renderCustomers(); },
 };
 
 document.addEventListener('click', async (e) => {

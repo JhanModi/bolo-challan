@@ -33,7 +33,8 @@ const appVersion = readFileSync(join(root, 'js/config.js'), 'utf8').match(/APP_V
 if (!appVersion) throw new Error('js/config.js: APP_VERSION not found');
 const h = createHash('sha256');
 for (const f of files.filter((x) => x !== 'sw.js').sort()) h.update(f).update(readFileSync(join(root, f)));
-const version = `bolo-${appVersion}-${h.digest('hex').slice(0, 10)}`;
+const build = h.digest('hex').slice(0, 10);
+const version = `bolo-${appVersion}-${build}`;
 
 // 3. copy
 rmSync(out, { recursive: true, force: true });
@@ -44,6 +45,10 @@ for (const f of files) {
 const stamped = sw.replace(/const VERSION = '[^']*';/, `const VERSION = '${version}';`);
 if (stamped === sw) throw new Error('sw.js: VERSION line not found');
 writeFileSync(join(out, 'sw.js'), stamped);
+const config = readFileSync(join(out, 'js/config.js'), 'utf8');
+const configStamped = config.replace(/export const BUILD = '[^']*';/, `export const BUILD = '${build}';`);
+if (configStamped === config) throw new Error('js/config.js: BUILD line not found');
+writeFileSync(join(out, 'js/config.js'), configStamped);
 writeFileSync(join(out, '.nojekyll'), ''); // GitHub Pages: serve files as they are
 
 console.log(`Built ${files.length} files into dist/  (service worker ${version})`);

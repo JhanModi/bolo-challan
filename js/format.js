@@ -55,4 +55,17 @@ export function dayLabel(key) {
 
 export const dateTimeText = (ts) => new Date(ts).toLocaleString(locale(), { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' });
 
+/** "12 Dec" */
+export const dateText = (ts) => new Date(ts).toLocaleDateString(locale(), { day: 'numeric', month: 'short' });
+
+/** "today" / "yesterday" / "5 days ago" / "12 Dec" */
+export function agoText(ts) {
+  const key = dateKey(ts);
+  const label = dayLabel(key);
+  if (label === t('today') || label === t('yesterday')) return label;
+  const [Y, M, D] = key.split('-').map(Number);
+  const days = Math.round((new Date(new Date().toDateString()) - new Date(Y, M - 1, D)) / 86400000);
+  return days > 0 && days < 30 ? t('days_ago', { n: days }) : dateText(ts);
+}
+
 export const monthText = (y, m) => new Date(y, m, 1).toLocaleDateString(locale(), { month: 'long', year: 'numeric' });

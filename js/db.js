@@ -2,11 +2,13 @@
 //   challans  keyPath "no"   - one record per challan (prices snapshotted per line)
 //   meta      keyPath "key"  - settings, catalog, challan counter
 //   events    autoIncrement  - parse log: what the parser guessed vs what was saved (eval data)
+//   customers keyPath "id"   - saved customers (name, phone, old balance from the paper ledger)
+//   payments  keyPath "id"   - money a customer paid towards his dues (જમા)
 
 import { DEMO_NO_BASE } from './config.js';
 
 const DB_NAME = 'bolo-challan';
-const VERSION = 1;
+const VERSION = 2; // 2: customers + payments
 let dbp;
 
 function open() {
@@ -18,8 +20,15 @@ function open() {
       if (!db.objectStoreNames.contains('challans')) db.createObjectStore('challans', { keyPath: 'no' });
       if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta', { keyPath: 'key' });
       if (!db.objectStoreNames.contains('events')) db.createObjectStore('events', { keyPath: 'id', autoIncrement: true });
+      if (!db.objectStoreNames.contains('customers')) db.createObjectStore('customers', { keyPath: 'id' });
+      if (!db.objectStoreNames.contains('payments')) db.createObjectStore('payments', { keyPath: 'id' });
     };
-    req.onsuccess = () => resolve(req.result);
+    req.onsuccess = () => {
+      const db = req.result;
+      // a newer version of the app (another tab) needs to upgrade the database: let it
+      db.onversionchange = () => { db.close(); dbp = null; };
+      resolve(db);
+    };
     req.onerror = () => reject(req.error);
   });
   return dbp;
@@ -87,10 +96,13 @@ export async function saveChallan(challan, events) {
 }
 
 /** Replace everything in one transaction: a restore either fully happens or not at all. */
-export async function replaceAll({ challans, events, meta }) {
+export async function replaceAll({ challans, events, meta, customers = [], payments = [] }) {
   const db = await open();
-  const tx = db.transaction(['challans', 'events', 'meta'], 'readwrite');
-  for (const s of ['challans', 'events', 'meta']) tx.objectStore(s).clear();
+  const stores = ['challans', 'events', 'meta', 'customers', 'payments'];
+  const tx = db.transaction(stores, 'readwrite');
+  for (const s of stores) tx.objectStore(s).clear();
+  for (const c of customers) tx.objectStore('customers').put(c);
+  for (const p of payments) tx.objectStore('payments').put(p);
   const cs = tx.objectStore('challans');
   for (const c of challans) cs.put(c);
   const es = tx.objectStore('events');

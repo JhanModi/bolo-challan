@@ -20,7 +20,8 @@ const QTY = {
   handvo: [0.5, 1], grinding: [5, 8, 10, 15, 20], bag: [1],
 };
 const HOUR_W = [0, 0, 0, 0, 0, 0, 0, 2, 6, 8, 6, 4, 3, 2, 2, 3, 4, 6, 8, 7, 4, 1, 0, 0];
-const CUSTOMERS = ['રમેશભાઈ', 'કિરણબેન', 'મહેશભાઈ', 'હેમાબેન', 'જયેશભાઈ', 'ગીતાબેન'];
+// regulars: [name, old balance from the paper ledger]
+const CUSTOMERS = [['રમેશભાઈ પટેલ', 1200], ['કિરણબેન શાહ', 0], ['મહેશભાઈ', 0], ['હેમાબેન', 450], ['જયેશભાઈ સુથાર', 0], ['ગીતાબેન', 0], ['Hotel Shreeji', 2500]];
 // what the speech engine plausibly got wrong, and what he corrected it to
 const MISHEARD = [['ચાલો નો લોટ', 'besan'], ['બાજુ નો લોટ', 'bajri'], ['ગઉં', 'wheat'], ['જાર', 'jowar'], ['મકાન', 'makai'], ['રાવ', 'rava']];
 
@@ -33,6 +34,11 @@ function pick(r, weights) {
 
 export function makeDemo(catalog, startNo = DEMO_NO_BASE) {
   const r = rng(20261217);
+  const now0 = new Date();
+  const since = new Date(now0.getFullYear(), now0.getMonth() - 1, 1).getTime() - 86400000;
+  const customers = CUSTOMERS.map(([name, opening], i) => ({
+    id: `demo-c${i + 1}`, name, phone: '', opening, aliases: [], createdAt: since, updatedAt: since, demo: true,
+  }));
   const byId = Object.fromEntries(catalog.map((c) => [c.id, c]));
   const weights = {};
   for (const c of catalog) if (c.active !== false) weights[c.id] = WEIGHT[c.id] ?? 2;
@@ -71,11 +77,13 @@ export function makeDemo(catalog, startNo = DEMO_NO_BASE) {
     if (r() < 0.12 && byId.bag) lines.push({ itemId: 'bag', gu: byId.bag.gu, en: byId.bag.en, unit: 'pc', hue: byId.bag.hue, service: false, qty: 1, price: byId.bag.price, amount: byId.bag.price });
     const p = r();
     const payment = p < 0.52 ? 'cash' : p < 0.92 ? 'upi' : 'credit';
+    // credit always has a customer; regulars also buy for cash/UPI sometimes
+    const cust = payment === 'credit' || r() < 0.18 ? customers[Math.floor(r() * customers.length)] : null;
     no += 1;
     const sourceOf = lines.map(() => (r() < 0.7 ? 'voice' : 'tap'));
     challans.push({
       no, ts, date: dateKey(ts), lines, total: lines.reduce((s, l) => s + l.amount, 0), payment,
-      customer: payment === 'credit' ? CUSTOMERS[Math.floor(r() * CUSTOMERS.length)] : '', voided: false, demo: true,
+      customer: cust ? cust.name : '', customerId: cust ? cust.id : undefined, voided: false, demo: true,
       durationMs: Math.round((5 + r() * 9 + lines.length * 3) * 1000),
       sources: { voice: sourceOf.filter((s) => s === 'voice').length, text: 0, tap: sourceOf.filter((s) => s === 'tap').length },
     });
@@ -94,5 +102,23 @@ export function makeDemo(catalog, startNo = DEMO_NO_BASE) {
       events.push(ev);
     }
   }
-  return { challans, events, lastNo: no };
+  // payments: every week or two a regular clears most of what he owes
+  const payments = [];
+  for (const c of customers) {
+    let due = c.opening;
+    let lastPay = since;
+    for (const ch of challans.filter((x) => x.customerId === c.id)) {
+      if (ch.payment === 'credit') { ch.dueBefore = due; due += ch.total; } // receipts show old + new due
+      if (due > 0 && ch.ts - lastPay > (7 + r() * 8) * 86400000) {
+        const amount = Math.max(50, Math.round((due * (0.5 + r() * 0.5)) / 50) * 50);
+        const ts = ch.ts + 3600000;
+        if (ts < Date.now()) {
+          payments.push({ id: `demo-p${payments.length + 1}`, customerId: c.id, amount: Math.min(amount, due), ts, mode: r() < 0.6 ? 'cash' : 'upi', note: '', voided: false, demo: true });
+          due -= Math.min(amount, due);
+          lastPay = ts;
+        }
+      }
+    }
+  }
+  return { challans, events, customers, payments, lastNo: no };
 }

@@ -8,6 +8,13 @@ import { icon } from './icons.js';
 
 const PAY_KEYS = { cash: 'pay_cash', upi: 'pay_upi', credit: 'pay_credit' };
 
+/** Credit bills carry what the customer already owed, like a paper bill book: { before, after } or null. */
+export function dueLines(ch) {
+  if (ch.payment !== 'credit' || ch.voided || typeof ch.dueBefore !== 'number' || !Number.isFinite(ch.dueBefore) || ch.dueBefore === 0) return null;
+  return { before: ch.dueBefore, after: ch.dueBefore + ch.total };
+}
+const signed = (n) => (n < 0 ? `−${money(-n)}` : money(n));
+
 export const lineName = (l) => (getLang() === 'en' ? l.en || l.gu : l.gu || l.en);
 
 export const validUpi = (id) => /^[\w.\-]{2,256}@[a-zA-Z][a-zA-Z0-9.]{1,63}$/.test((id || '').trim());
@@ -64,6 +71,7 @@ export function receiptHTML(ch, settings) {
     ${ch.customer ? `<div class="rc-cust">${icon('user', 14)} ${esc(ch.customer)}</div>` : ''}
     <table class="rc-lines"><tbody>${rows}</tbody></table>
     <div class="rc-total"><span>${esc(t('total'))}</span><b>${money(ch.total)}</b></div>
+    ${dueLines(ch) ? `<div class="rc-due"><div><span>${esc(t('prev_due'))}</span><span>${signed(dueLines(ch).before)}</span></div><div class="rc-due-total"><span>${esc(t('total_due_now'))}</span><b>${signed(dueLines(ch).after)}</b></div></div>` : ''}
     <div class="rc-pay"><span class="badge badge-${PAY_KEYS[ch.payment] ? ch.payment : 'cash'}">${esc(t(PAY_KEYS[ch.payment] || 'pay_cash'))}</span></div>
     ${upi ? `<div class="rc-qr">${qrSvg(upi)}<div><b>${esc(t('scan_to_pay'))}</b><span>${money(ch.total)}</span><small>${esc(settings.upiId)}</small></div></div>` : ''}
     <footer class="rc-foot">${esc(t('thank_you'))}</footer>
@@ -80,6 +88,8 @@ export function challanText(ch, settings) {
     ...L,
     '',
     `*${t('total')}: ${money(ch.total)}* (${t(PAY_KEYS[ch.payment])})`,
+    dueLines(ch) ? `${t('prev_due')}: ${signed(dueLines(ch).before)}` : null,
+    dueLines(ch) ? `*${t('total_due_now')}: ${signed(dueLines(ch).after)}*` : null,
     ch.payment !== 'credit' && settings.upiId ? `UPI: ${settings.upiId}` : null,
     t('thank_you'),
   ].filter((x) => x !== null).join('\n');
@@ -94,7 +104,8 @@ export async function challanImage(ch, settings) {
   const W = 600;
   const S = 2;
   const upi = ch.payment !== 'credit' && !ch.voided ? upiLink(settings, ch.total, ch.no) : null;
-  const H = 210 + ch.lines.length * 64 + 120 + (upi ? 280 : 0) + 70 + (ch.customer ? 34 : 0);
+  const due = dueLines(ch);
+  const H = 210 + ch.lines.length * 64 + 120 + (upi ? 280 : 0) + 70 + (ch.customer ? 34 : 0) + (due ? 64 : 0);
   const cv = document.createElement('canvas');
   cv.width = W * S; cv.height = H * S;
   const g = cv.getContext('2d');
@@ -136,6 +147,14 @@ export async function challanImage(ch, settings) {
   g.font = `600 16px ${FONT}`; g.fillStyle = muted; g.textAlign = 'left';
   y += 100;
   g.fillText(t(PAY_KEYS[ch.payment]), 32, y);
+  if (due) {
+    g.textAlign = 'right';
+    g.fillText(`${t('prev_due')}: ${signed(due.before)}`, W - 32, y);
+    g.fillStyle = ink; g.font = `700 20px ${FONT}`;
+    g.fillText(`${t('total_due_now')}: ${signed(due.after)}`, W - 32, y + 32);
+    g.textAlign = 'left'; g.fillStyle = muted; g.font = `600 16px ${FONT}`;
+    y += 64;
+  }
   y += 10;
 
   if (upi) {
