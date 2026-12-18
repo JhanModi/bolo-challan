@@ -43,7 +43,7 @@ export async function buildDiagnostics({ note, settings, catalog, challans, even
     app: { version: APP_VERSION, url: location.href, standalone: matchMedia('(display-mode: standalone)').matches },
     device: { ua: navigator.userAgent, lang: navigator.language, online: navigator.onLine, screen: `${screen.width}x${screen.height}`, speech: !!(window.SpeechRecognition || window.webkitSpeechRecognition) },
     storage: { persisted, usage: estimate?.usage, quota: estimate?.quota },
-    settings: { shopName: settings.shopName, lang: settings.lang, speechLang: settings.speechLang, upiSet: !!settings.upiId, lastBackupAt: settings.lastBackupAt || null },
+    settings: { shopName: settings.shopName, lang: settings.lang, speechLang: settings.speechLang, upiSet: !!settings.upiId, lastBackupAt: settings.lastBackupAt || null, pinOn: !!settings.pinHash, driveOn: !!settings.driveEmail, lastDriveAt: settings.lastDriveAt || null },
     counts: { challans: real.length, voided: real.filter((c) => c.voided).length, demo: challans.length - real.length, events: events.length, lastChallanAt: real[0]?.ts || null },
     learnedWords: learned,
     prices: catalog.map((c) => ({ id: c.id, price: c.price, active: c.active !== false })),

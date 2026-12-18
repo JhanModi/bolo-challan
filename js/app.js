@@ -10,13 +10,16 @@ import { createRecognizer, speechSupported } from './speech.js';
 import { receiptHTML, shareChallan, challanImage, printChallan, validUpi } from './challan.js';
 import { computeReport, reportHTML, mountDailyChart, monthCSV } from './report.js';
 import { makeDemo } from './demo.js';
-import { APP_VERSION, BACKUP_REMIND_DAYS, DEMO_NO_BASE, MAX_BILL_MS } from './config.js';
+import { APP_VERSION, BACKUP_REMIND_DAYS, DEMO_NO_BASE, MAX_BILL_MS, LOCK_AFTER_MS, DRIVE_REMIND_HOURS } from './config.js';
+import { showLock, isLocked, pinIsOn, pinSettings, NO_PIN, newRecoveryCode, formatRecovery, checkSecret, keypadHTML, bindKeypad } from './lock.js';
+import * as drive from './gdrive.js';
 import { buildBackup, parseBackupText, shareTextFile } from './backup.js';
 import { installErrorHandlers, logError, buildDiagnostics } from './diagnostics.js';
 
 const DEFAULT_SETTINGS = {
   lang: 'gu', shopName: 'Flour Mill Store', phone: '', address: '', upiId: '', payee: '', speechLang: 'gu-IN',
   pricesEdited: false, setupDone: false, lastBackupAt: null, devMode: false,
+  ...NO_PIN, driveEmail: null, lastDriveAt: null,
 };
 const VIEWS = ['bill', 'history', 'report', 'settings'];
 const CART_KEY = 'bolo-cart-v1';
@@ -102,6 +105,9 @@ async function init() {
     return;
   }
   window.addEventListener('hashchange', route);
+  for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, () => { lastActive = Date.now(); }, { capture: true, passive: true });
+  setInterval(checkIdle, 15000);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkIdle(); });
   window.addEventListener('online', renderStatus);
   window.addEventListener('offline', renderStatus);
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
@@ -118,8 +124,98 @@ async function load() {
   // phones that already have real bills (v0.1) skip the setup screen
   if (!state.settings.setupDone && realChallans().length) { state.settings.setupDone = true; persistSettings(); }
   setLang(state.settings.lang);
+  lockApp(); // before anything is drawn: the lock screen covers the app
   renderShell();
   route();
+}
+
+// ---------------------------------------------------------------- PIN lock
+
+let lastActive = Date.now();
+
+function checkIdle() {
+  if (pinIsOn(state.settings) && !isLocked() && Date.now() - lastActive > LOCK_AFTER_MS) lockApp();
+}
+
+function lockApp() {
+  if (!pinIsOn(state.settings) || isLocked()) return;
+  if (rec?.active) rec.abort();
+  while (topSheet()) topSheet().close('lock');
+  showLock({
+    settings: state.settings,
+    onUnlock: ({ recovered }) => {
+      lastActive = Date.now();
+      if (recovered) {
+        // the recovery code opens the app and removes the old PIN: he sets a new one now
+        Object.assign(state.settings, NO_PIN);
+        persistSettings();
+        toast(t('recovery_ok'), 'ok');
+        if (state.view === 'settings') renderSettings();
+        openPinSheet('set');
+      } else if (state.view === 'bill' && matchMedia('(pointer: fine)').matches) {
+        $('#order-input')?.focus({ preventScroll: true });
+      }
+    },
+  });
+}
+
+/** mode: 'set' | 'change' | 'remove' */
+function openPinSheet(mode) {
+  const steps = { set: ['new', 'again'], change: ['current', 'new', 'again'], remove: ['current'] }[mode];
+  const labels = { current: 'pin_current', new: 'pin_new', again: 'pin_again' };
+  let i = 0;
+  let first = '';
+  let pad = null;
+  const s = openSheet({
+    title: t({ set: 'pin_set', change: 'pin_change', remove: 'pin_remove' }[mode]),
+    className: 'sheet-pin',
+    body: `<div class="pin-step"></div><div class="pin-pad">${keypadHTML()}</div>`,
+    onClose: () => pad?.destroy(),
+  });
+  const label = s.el.querySelector('.pin-step');
+  const show = () => { label.textContent = t(labels[steps[i]]); };
+  show();
+  pad = bindKeypad(s.el.querySelector('.pin-pad'), {
+    onComplete: async (v) => {
+      const step = steps[i];
+      if (step === 'current' && !(await checkSecret(v, state.settings.pinSalt, state.settings.pinHash))) { pad.reset(t('pin_wrong'), true); return; }
+      if (step === 'new') first = v;
+      if (step === 'again' && v !== first) { i = steps.indexOf('new'); show(); pad.reset(t('pin_mismatch'), true); return; }
+      i += 1;
+      if (i < steps.length) { show(); pad.reset(); return; }
+      if (mode === 'remove') {
+        Object.assign(state.settings, NO_PIN);
+        await persistSettings();
+        s.close('ok');
+        toast(t('pin_removed'), 'ok');
+      } else {
+        const code = newRecoveryCode();
+        Object.assign(state.settings, await pinSettings(first, code));
+        await persistSettings();
+        s.close('ok');
+        showRecoveryCode(code);
+      }
+      lastActive = Date.now();
+      if (state.view === 'settings') renderSettings();
+    },
+  });
+}
+
+function showRecoveryCode(code) {
+  const text = formatRecovery(code);
+  const s = openSheet({
+    title: t('recovery_title'),
+    body: `<p>${esc(t('recovery_body'))}</p><div class="recovery-code">${esc(text)}</div>
+      <div class="row-actions"><button class="btn btn-ghost" data-act="share">${icon('chat', 18)} ${esc(t('recovery_share'))}</button>
+      <button class="btn btn-primary" data-close data-primary>${icon('check', 18)} ${esc(t('recovery_done'))}</button></div>`,
+  });
+  s.el.querySelector('[data-act="share"]').addEventListener('click', async () => {
+    const msg = `${state.settings.shopName} · Bolo Challan · ${t('recovery_title')}: ${text}`;
+    try {
+      if (navigator.share) { await navigator.share({ text: msg }); return; }
+    } catch (e) { if (e?.name === 'AbortError') return; }
+    try { await navigator.clipboard.writeText(msg); toast(t('copied'), 'ok'); } catch { /* the code is on screen */ }
+  });
 }
 
 async function reloadData() {
@@ -242,20 +338,27 @@ function renderBill() {
   if (matchMedia('(pointer: fine)').matches) $('#order-input').focus({ preventScroll: true });
 }
 
+const googleOn = () => drive.driveConfigured() && !!state.settings.driveEmail;
+
 function backupDue() {
   const real = realChallans();
   if (!real.length) return null;
   const since = state.settings.lastBackupAt || real[real.length - 1].ts;
-  const days = Math.floor((Date.now() - since) / DAY);
-  return days >= BACKUP_REMIND_DAYS ? { days, never: !state.settings.lastBackupAt } : null;
+  const hours = (Date.now() - since) / 3600000;
+  const limit = googleOn() ? DRIVE_REMIND_HOURS : BACKUP_REMIND_DAYS * 24;
+  return hours >= limit ? { days: Math.floor(hours / 24), never: !state.settings.lastBackupAt, google: googleOn() } : null;
 }
 
 function renderBackupBanner() {
   const el = $('#backup-banner');
   if (!el) return;
   const due = backupDue();
-  el.innerHTML = due ? `<div class="banner banner-warn">${icon('shield', 18)}<span>${esc(due.never ? t('backup_never') : t('backup_due', { n: due.days }))}</span>
-    <button class="btn btn-sm btn-soft" data-action="backup">${icon('upload', 16)} ${esc(t('backup_send'))}</button></div>` : '';
+  const msg = !due ? '' : due.never ? t('backup_never') : due.days >= 1 ? t('backup_due', { n: due.days }) : t('backup_today');
+  el.innerHTML = due ? `<div class="banner banner-warn">${icon('shield', 18)}<span>${esc(msg)}</span>
+    ${due.google
+      ? `<button class="btn btn-sm btn-soft" data-action="drive-backup">${icon('cloud', 16)} ${esc(t('backup_google'))}</button>`
+      : `<button class="btn btn-sm btn-soft" data-action="backup">${icon('upload', 16)} ${esc(t('backup_send'))}</button>`}</div>` : '';
+  if (due?.google && navigator.onLine) drive.loadGis().catch(() => {}); // ready before the tap
 }
 
 function productTiles(compact = false) {
@@ -553,7 +656,7 @@ function openItemSheet(line) {
 }
 
 function openHelp() {
-  const steps = [['mic', 'help_1_t', 'help_1'], ['alert', 'help_2_t', 'help_2'], ['receipt', 'help_3_t', 'help_3'], ['ban', 'help_4_t', 'help_4'], ['shield', 'help_5_t', 'help_5'], ['bug', 'help_6_t', 'help_6']];
+  const steps = [['mic', 'help_1_t', 'help_1'], ['alert', 'help_2_t', 'help_2'], ['receipt', 'help_3_t', 'help_3'], ['ban', 'help_4_t', 'help_4'], ['shield', 'help_5_t', 'help_5'], ['lock', 'help_7_t', 'help_7'], ['bug', 'help_6_t', 'help_6']];
   const s = openSheet({
     title: t('help_title'),
     body: `<ol class="help-list">${steps.map(([ic, h, b], i) => `<li><span class="help-ico">${icon(ic, 20)}</span><div><b>${esc(t(h))}</b> ${esc(t(b))}
@@ -654,6 +757,7 @@ async function saveChallan() {
     renderToday();
     setVoice('idle', t('mic_idle'));
     showChallan(saved, true);
+    scheduleDriveSync();
   } catch (err) {
     logError('save', err?.message, err?.stack);
     toast(`${t('error_toast')} (${err?.message || err})`, 'error');
@@ -708,6 +812,7 @@ async function voidChallan(ch, sheet) {
   sheet.close('void');
   toast(t('void_done'), 'ok');
   renderToday();
+  scheduleDriveSync();
   if (state.view === 'history') renderHistoryList();
 }
 
@@ -878,6 +983,7 @@ function renderSetup() {
         <button class="seg-btn ${getLang() === 'gu' ? 'is-on' : ''}" data-action="lang" data-l="gu">ગુજરાતી</button>
         <button class="seg-btn ${getLang() === 'en' ? 'is-on' : ''}" data-action="lang" data-l="en">English</button>
       </div>
+      ${drive.driveConfigured() ? `<button class="btn btn-ghost btn-block" data-action="drive-restore">${icon('cloud', 18)} ${esc(t('setup_restore'))}</button>` : ''}
       <section class="card"><div class="card-head"><h3><span class="step-no">1</span> ${esc(t('shop'))}</h3></div>${shopFields()}</section>
       <section class="card"><div class="card-head"><h3><span class="step-no">2</span> ${esc(t('setup_upi'))}</h3></div>${upiFields()}</section>
       <section class="card"><div class="card-head"><h3><span class="step-no">3</span> ${esc(t('catalog'))}</h3></div>
@@ -947,6 +1053,34 @@ function renderSettings() {
       </section>
 
       <section class="card">
+        <div class="card-head"><h3>${icon('lock', 18)} ${esc(t('pin_title'))}</h3></div>
+        ${pinIsOn(s) ? `
+          <p class="status-line ok">${icon('check', 16)} ${esc(t('pin_on_status', { m: Math.round(LOCK_AFTER_MS / 60000) }))}</p>
+          <div class="btn-row">
+            <button class="btn btn-soft" data-action="lock-now">${icon('lock', 18)} ${esc(t('lock_now'))}</button>
+            <button class="btn btn-ghost" data-action="pin-change">${esc(t('pin_change'))}</button>
+            <button class="btn btn-ghost" data-action="pin-remove">${esc(t('pin_remove'))}</button>
+          </div>` : `
+          <p class="muted small">${esc(t('pin_off_hint'))}</p>
+          <div class="btn-row"><button class="btn btn-primary" data-action="pin-set">${icon('lock', 18)} ${esc(t('pin_set'))}</button></div>`}
+      </section>
+
+      ${drive.driveConfigured() ? `
+      <section class="card">
+        <div class="card-head"><h3>${icon('cloud', 18)} ${esc(t('drive_title'))}</h3></div>
+        <p class="muted small">${esc(t('drive_hint'))}</p>
+        ${s.driveEmail ? `
+          <p class="status-line ok">${icon('check', 16)} ${esc(t('drive_connected', { email: s.driveEmail }))}</p>
+          <p class="muted small">${esc(s.lastDriveAt ? t('drive_last', { d: dateTimeText(s.lastDriveAt) }) : t('drive_never'))}</p>
+          <div class="btn-row">
+            <button class="btn btn-primary" data-action="drive-backup">${icon('cloud', 18)} ${esc(t('drive_backup_now'))}</button>
+            <button class="btn btn-ghost" data-action="drive-restore">${icon('download', 18)} ${esc(t('drive_restore'))}</button>
+          </div>
+          <div class="sub-block"><button class="btn-link" data-action="drive-disconnect">${esc(t('drive_disconnect'))}</button></div>` : `
+          <div class="btn-row"><button class="btn btn-primary" data-action="drive-connect">${icon('cloud', 18)} ${esc(t('drive_connect'))}</button></div>`}
+      </section>` : ''}
+
+      <section class="card">
         <div class="card-head"><h3>${icon('database', 18)} ${esc(t('data'))}</h3></div>
         <p class="status-line ${state.persisted ? 'ok' : 'warn'}">${icon(state.persisted ? 'shield' : 'alert', 16)} ${esc(t(state.persisted ? 'storage_ok' : 'storage_no'))}</p>
         <p class="muted small">${esc(t('data_hint'))} ${esc(t('storage_info', { n: realChallans().length }))} · ${esc(lastBackup)}</p>
@@ -968,6 +1102,7 @@ function renderSettings() {
       <section class="card card-dev">
         <div class="card-head"><h3>${icon('sliders', 18)} ${esc(t('dev_tools'))}</h3><button class="btn-link" data-action="dev-off">${esc(t('dev_off'))}</button></div>
         <p class="muted small">${esc(t('demo_hint'))}</p>
+        ${drive.driveConfigured() ? '' : '<p class="muted small">Google Drive backup is off: set GOOGLE_CLIENT_ID in js/config.js (see PILOT.md).</p>'}
         <div class="btn-row">
           <button class="btn btn-soft" data-action="demo-load">${icon('sparkle', 18)} ${esc(t('demo_load'))}</button>
           ${demoCount ? `<button class="btn btn-ghost" data-action="demo-clear">${icon('trash', 18)} ${esc(t('demo_clear'))} (${demoCount})</button>` : ''}
@@ -979,6 +1114,7 @@ function renderSettings() {
     </div>`;
 
   bindSettingsInputs($('#view-settings'));
+  if (drive.driveConfigured() && navigator.onLine) drive.loadGis().catch(() => {}); // ready before the tap
   $('#restore-file').addEventListener('change', (e) => { restoreBackup(e.target.files[0]); e.target.value = ''; });
 }
 
@@ -1065,20 +1201,131 @@ async function downloadSafetyCopy() {
 
 async function restoreBackup(file) {
   if (!file) return;
-  const res = parseBackupText(await file.text());
+  await restoreFromText(await file.text());
+}
+
+async function restoreFromText(text, { confirmed = false } = {}) {
+  const res = parseBackupText(text);
   if (!res.ok) { toast(t('restore_bad'), 'error'); return; }
-  if (!(await confirmDialog(t('restore_confirm'), { ok: t('restore'), danger: true }))) return;
+  if (!confirmed && !(await confirmDialog(t('restore_confirm'), { ok: t('restore'), danger: true }))) return;
   const data = res.data;
-  await downloadSafetyCopy();
+  if (realChallans().length) await downloadSafetyCopy(); // nothing to keep on a fresh phone
+  const settings = { ...DEFAULT_SETTINGS, ...data.settings, setupDone: true, devMode: false, driveEmail: data.settings.driveEmail || state.settings.driveEmail };
   await db.replaceAll({
     challans: data.challans,
     events: data.events.map(({ id, ...e }) => e),
-    meta: { counter: data.counter, settings: { ...DEFAULT_SETTINGS, ...data.settings, setupDone: true, devMode: false }, catalog: data.catalog },
+    meta: { counter: data.counter, settings, catalog: data.catalog },
   });
   state.cart = { lines: [], payment: 'cash', customer: '', startedAt: null };
   saveCart();
   toast(t('restored'), 'ok');
   await load();
+}
+
+// ---------------------------------------------------------------- Google Drive
+
+let driveBusy = false;
+let syncTimer = null;
+
+function driveError(err) {
+  const m = err?.message || '';
+  if (m === 'popup_closed' || m === 'access_denied') { toast(t('drive_cancelled')); return; }
+  logError('drive', m, err?.stack);
+  toast(!navigator.onLine || m === 'gis-load' ? t('drive_offline') : m === 'scope-denied' ? t('drive_denied') : t('drive_error'), 'error');
+}
+
+/** After a bill: upload quietly if Google's one-hour token from his last tap is still valid. */
+function scheduleDriveSync() {
+  if (!googleOn() || !drive.hasToken()) return;
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(() => driveBackup({ silent: true }), 15000);
+}
+
+async function driveConnect() {
+  if (!navigator.onLine) { toast(t('drive_offline'), 'error'); return; }
+  try {
+    await drive.signIn(null);
+    state.settings.driveEmail = await drive.accountEmail();
+    await persistSettings();
+  } catch (err) { driveError(err); return; }
+  if (state.view === 'settings') renderSettings();
+  await driveBackup();
+}
+
+async function driveBackup({ silent = false } = {}) {
+  if (driveBusy) return;
+  if (silent ? !drive.hasToken() || !navigator.onLine : !navigator.onLine) { if (!silent) toast(t('drive_offline'), 'error'); return; }
+  driveBusy = true;
+  let newer = null;
+  try {
+    if (!silent) await drive.signIn(state.settings.driveEmail);
+    const data = await currentBackup();
+    const res = await drive.uploadBackup({
+      text: JSON.stringify(data), counter: data.counter, challans: data.challans.filter((c) => !c.demo).length, day: dateKey(), appVersion: APP_VERSION,
+    });
+    if (res.status === 'remote-newer') {
+      newer = res.best; // Drive has more bills than this phone: never overwrite it
+    } else {
+      state.settings.lastDriveAt = state.settings.lastBackupAt = Date.now();
+      await persistSettings();
+      if (!silent) toast(t('drive_done'), 'ok');
+      renderBackupBanner();
+      if (!silent && state.view === 'settings') renderSettings();
+    }
+  } catch (err) {
+    if (silent) logError('drive-sync', err?.message); else driveError(err);
+  } finally {
+    driveBusy = false;
+  }
+  if (newer && !silent) {
+    const n = Number(newer.appProperties?.challans) || Number(newer.appProperties?.counter) || 0;
+    if (await confirmDialog(t('drive_newer', { n, d: dateTimeText(Date.parse(newer.modifiedTime)) }), { ok: t('restore') })) await restoreFromDrive(newer);
+  }
+}
+
+async function driveRestore() {
+  if (!navigator.onLine) { toast(t('drive_offline'), 'error'); return; }
+  let files;
+  try {
+    await drive.signIn(state.settings.driveEmail);
+    if (!state.settings.driveEmail) state.settings.driveEmail = await drive.accountEmail();
+    files = await drive.listBackups();
+  } catch (err) { driveError(err); return; }
+  if (!files.length) { toast(t('drive_none')); return; }
+  const file = await pickDriveBackup(files);
+  if (file && (await confirmDialog(t('restore_confirm'), { ok: t('restore'), danger: true }))) await restoreFromDrive(file);
+}
+
+async function restoreFromDrive(file) {
+  let text;
+  try { text = await drive.downloadBackup(file); } catch (err) { driveError(err); return; }
+  await restoreFromText(text, { confirmed: true });
+}
+
+function pickDriveBackup(files) {
+  return new Promise((resolve) => {
+    let picked = null;
+    const best = drive.bestBackup(files);
+    const s = openSheet({
+      title: t('drive_pick'),
+      body: `<div class="drive-list">${files.slice(0, 30).map((f) => `
+        <button class="drive-row" data-id="${esc(f.id)}">
+          <b>${esc(dateTimeText(Date.parse(f.modifiedTime)))}</b>
+          <span>${esc(t('challans_n', { n: Number(f.appProperties?.challans) || 0 }))}${f === best ? ` · <em>${esc(t('drive_best'))}</em>` : ''}</span>
+        </button>`).join('')}</div>`,
+      onClose: () => resolve(picked),
+    });
+    s.el.querySelectorAll('[data-id]').forEach((b) => b.addEventListener('click', () => { picked = files.find((f) => f.id === b.dataset.id); s.close('ok'); }));
+  });
+}
+
+async function driveDisconnect() {
+  if (!(await confirmDialog(t('drive_disconnect_confirm'), { ok: t('drive_disconnect') }))) return;
+  drive.signOut();
+  state.settings.driveEmail = null;
+  await persistSettings();
+  renderSettings();
+  renderBackupBanner();
 }
 
 async function loadDemo() {
@@ -1170,6 +1417,14 @@ const ACTIONS = {
   'demo-load': () => loadDemo(),
   'demo-clear': () => clearDemo(),
   reset: () => resetAll(),
+  'pin-set': () => openPinSheet('set'),
+  'pin-change': () => openPinSheet('change'),
+  'pin-remove': () => openPinSheet('remove'),
+  'lock-now': () => lockApp(),
+  'drive-connect': () => driveConnect(),
+  'drive-backup': () => driveBackup(),
+  'drive-restore': () => driveRestore(),
+  'drive-disconnect': () => driveDisconnect(),
 };
 
 document.addEventListener('click', async (e) => {
@@ -1189,7 +1444,7 @@ document.addEventListener('click', async (e) => {
 });
 
 document.addEventListener('keydown', (e) => {
-  if (topSheet() || state.view !== 'bill' || e.repeat) return;
+  if (isLocked() || topSheet() || state.view !== 'bill' || e.repeat) return;
   const el = e.target;
   const inField = el.matches?.('input, textarea, select, [contenteditable="true"]');
   if (e.key === 'Enter' && !inField && el.tagName !== 'BUTTON' && el.tagName !== 'A') { e.preventDefault(); saveChallan(); }

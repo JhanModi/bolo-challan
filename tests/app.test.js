@@ -118,3 +118,57 @@ test('every app file is in the offline cache list', () => {
   const js = readdirSync(new URL('../js/', import.meta.url)).filter((f) => f.endsWith('.js')).map((f) => `js/${f}`);
   for (const f of [...js, 'index.html', 'css/app.css', 'vendor/qrcode.js', 'manifest.webmanifest']) assert.ok(shell.has(f), `${f} missing from sw.js SHELL`);
 });
+
+// ------------------------------------------------------------ PIN lock
+
+import { hashSecret, checkSecret, newSalt, newRecoveryCode, formatRecovery, pinSettings, pinIsOn, NO_PIN } from '../js/lock.js';
+
+test('PIN: salted hash, checked correctly, never stored in the clear', async () => {
+  const salt = newSalt();
+  const h = await hashSecret('4821', salt);
+  assert.match(h, /^[0-9a-f]{64}$/);
+  assert.equal(await checkSecret('4821', salt, h), true);
+  assert.equal(await checkSecret('4822', salt, h), false);
+  assert.notEqual(await hashSecret('4821', newSalt()), h); // same PIN, different salt -> different hash
+  assert.equal(await checkSecret('4821', null, h), false);
+  const s = await pinSettings('4821', '12345678');
+  assert.ok(pinIsOn(s));
+  assert.ok(!JSON.stringify(s).includes('4821') && !JSON.stringify(s).includes('12345678'));
+  assert.equal(await checkSecret('12345678', s.recSalt, s.recHash), true);
+  assert.ok(!pinIsOn({ ...s, ...NO_PIN }));
+});
+
+test('recovery code: 8 digits, shown as 4-4', () => {
+  const c = newRecoveryCode();
+  assert.match(c, /^\d{8}$/);
+  assert.match(formatRecovery(c), /^\d{4}-\d{4}$/);
+});
+
+// ------------------------------------------------------------ Google Drive rules
+
+import { planUpload, bestBackup, backupName } from '../js/gdrive.js';
+
+const f = (day, counter, id = day) => ({ id, name: backupName(day), modifiedTime: `${day}T20:00:00Z`, appProperties: { counter: String(counter) } });
+
+test('Drive: a phone with fewer bills never overwrites Drive (new or reset phone)', () => {
+  const files = [f('2026-12-17', 412), f('2026-12-16', 400)];
+  const plan = planUpload({ files, localCounter: 0, day: '2026-12-18', keep: 30 });
+  assert.equal(plan.action, 'remote-newer');
+  assert.equal(plan.best.id, '2026-12-17');
+});
+
+test('Drive: today\'s file is updated, a new day creates a file, old days are pruned', () => {
+  const files = [f('2026-12-18', 415), f('2026-12-17', 412), f('2026-12-16', 400), f('2026-12-15', 390)];
+  const same = planUpload({ files, localCounter: 420, day: '2026-12-18', keep: 3 });
+  // keep 3 = today + the 2 newest other days
+  assert.deepEqual([same.action, same.id, same.prune.map((x) => x.id)], ['upload', '2026-12-18', ['2026-12-15']]);
+  const next = planUpload({ files: files.slice(1), localCounter: 420, day: '2026-12-19', keep: 3 });
+  assert.deepEqual([next.id, next.prune.map((x) => x.id)], [null, ['2026-12-15']]);
+  assert.equal(planUpload({ files: [], localCounter: 0, day: '2026-12-18' }).action, 'upload'); // first ever backup
+});
+
+test('Drive: restore offers the backup with the most bills', () => {
+  // a newer file with fewer bills (e.g. from a reset phone) must not win
+  assert.equal(bestBackup([f('2026-12-18', 3, 'reset'), f('2026-12-17', 412, 'good')]).id, 'good');
+  assert.equal(bestBackup([]), null);
+});

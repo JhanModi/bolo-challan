@@ -4,7 +4,7 @@ Voice billing for a Gujarati flour mill. The owner says
 **"અઢીસો ચણાનો લોટ, બે કિલો ઘઉંનો લોટ"**, checks the two lines on screen and presses **Enter**.
 The app saves a numbered challan he can send on WhatsApp with a UPI QR code, and adds it to the monthly report.
 
-**Status:** v0.2.0, hardened for a field pilot: data safety, first-run setup, in-app help, problem reports and pilot metrics. Not yet tested in the shop or with a real microphone. **Read [PILOT.md](PILOT.md) before handing it over.**
+**Status:** v0.3.0, hardened for a field pilot: data safety, PIN lock, Google Drive backup, first-run setup, in-app help, problem reports and pilot metrics. Not yet tested in the shop or with a real microphone. **Read [PILOT.md](PILOT.md) before handing it over.**
 
 ## Run it
 
@@ -18,7 +18,7 @@ Then open http://localhost:5173. The first launch shows the setup screen. To fil
 npm test
 ```
 
-39 tests cover the parser, including every bug found in the pre-pilot review, plus money rounding, the monthly report, backup validation, UPI links and the offline file list. They need Node 18 or newer. There are no dependencies to install.
+44 tests cover the parser, including every bug found in the pre-pilot review, plus money rounding, the monthly report, backup validation, UPI links, the offline file list, PIN hashing and the Drive upload rules. They need Node 18 or newer. There are no dependencies to install.
 
 ## Deploy for ₹0
 
@@ -76,13 +76,18 @@ Voice needs HTTPS and Chrome. GitHub Pages provides HTTPS. **Keep the URL fixed:
 - **Void** keeps the record and leaves it out of reports.
 - The same item on two lines becomes one line on the challan.
 
+**Access and Google backup (v0.3):**
+- **PIN lock:** a 4-digit PIN, asked when the app opens and after 5 minutes without use. It is stored only as a salted PBKDF2 hash, and after 5 wrong tries each further try waits 30 seconds. An 8-digit recovery code, shown once, resets it. Recovery is by code and not by Google on purpose: Chrome on his phone is already signed in to his Google account, so a Google reset would let anyone holding the phone through.
+- **Google Drive backup** (`js/gdrive.js`, no server): sign-in uses Google Identity Services' token flow, and backups go to the Drive **appDataFolder**, a hidden folder in *his* Drive that only this app can read. Each day has one gzipped file, and the newest 30 are kept. A phone with fewer bills than Drive never uploads over it and offers a restore instead, which also makes a new phone's first sign-in a one-tap recovery. Backups run from a tap (one a day, prompted by a banner) and quietly after each bill while Google's one-hour token lasts. Setup (a free OAuth client ID) is in [PILOT.md](PILOT.md) section 7. With no client ID, the feature is hidden.
+- His data was never on the website: the public URL only delivers the app. Anyone else who opens it gets an empty app.
+
 **Production safeguards (v0.2):**
 - **Backups:** **Send backup** shares a `.txt` file through WhatsApp or Drive. Android's share sheet refuses `.json`; the content is JSON. A banner appears after 3 days without a backup. Restore checks the file, cleans any values that end up in the page, downloads a safety copy of the current data, then replaces everything in **one transaction**. Erase also downloads a safety copy first.
 - **Storage:** the app asks Chrome for persistent storage, and Settings shows whether it was granted.
 - **Offline and updates:** in production, the service worker serves every file from the installed version's cache, so all files always come from the same version and the app opens instantly on weak signal. A new version installs in the background as a complete set. A watchdog (`js/boot.js`) shows a reload screen if the app ever fails to start.
 - **Problem reports:** **? → Report a problem** shares a `.txt` with the version, device, storage status, recent errors, and the last 60 spoken lines with all 3 speech guesses and what he saved.
 - **Pilot metrics** in the report: median time per bill, and how lines were added (voice, typed or tapped).
-- **Security:** a strict Content-Security-Policy (no inline scripts), every value escaped when rendered, UPI IDs validated before a QR is drawn.
+- **Security:** a strict Content-Security-Policy (no inline scripts; only Google's sign-in and Drive API are allowed as outside sources), every value escaped when rendered, UPI IDs validated before a QR is drawn.
 - **Phone details:** the Android Back button closes an open sheet instead of leaving the app.
 - A month still in progress is compared with the *same days* of last month, not the whole month.
 
@@ -100,14 +105,16 @@ js/report.js          monthly numbers + charts + CSV + pilot metrics
 js/db.js              IndexedDB (atomic save + atomic restore)
 js/backup.js          backup build / validate / share
 js/diagnostics.js     error log + "report a problem" file
-js/config.js          app version and limits
+js/config.js          app version, limits, Google client ID
+js/lock.js            PIN lock screen, keypad, hashing, recovery code
+js/gdrive.js          Google sign-in + Drive appDataFolder backup
 js/boot.js            start-up watchdog
 js/demo.js            made-up demo data
 js/i18n.js            Gujarati / English strings
 sw.js, manifest.webmanifest, icons/   PWA
 scripts/build.mjs     build to dist/ with a content-hashed service worker
 .github/workflows/pages.yml   test + build + deploy to GitHub Pages
-tests/                parser tests + app tests (39)
+tests/                parser tests + app tests (44)
 PILOT.md              field-test guide
 ```
 

@@ -668,6 +668,60 @@ body[data-setup="1"] main { padding-bottom: calc(32px + var(--safe-b)); }
 .card-dev { border-style: dashed; border-color: var(--line-strong); background: var(--surface-2); }
 .version-btn { display: block; width: 100%; border: 0; background: none; font: inherit; cursor: default; color: var(--ink-3); -webkit-user-select: none; user-select: none; }
 
+/* PIN lock: an opaque screen over everything; the app underneath is hidden and inert */
+body[data-locked="1"] #app, body[data-locked="1"] #sheet-root { visibility: hidden; }
+.lock {
+  position: fixed; inset: 0; z-index: 200; overflow-y: auto;
+  display: flex; align-items: center; justify-content: center; padding: 24px 16px calc(24px + var(--safe-b));
+  background:
+    radial-gradient(700px 320px at 50% -10%, #FCE3CF 0%, rgba(252, 227, 207, 0) 70%),
+    var(--bg);
+}
+.lock-inner { width: 100%; max-width: 340px; display: flex; flex-direction: column; align-items: center; gap: 18px; }
+.lock-head { display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center; }
+.lock-head .logo { width: 56px; height: 56px; }
+.lock-head b { font-size: 20px; font-weight: 750; }
+.lock-head span { color: var(--ink-2); font-size: 15.5px; }
+.lock-forgot { font-size: 15px; padding: 10px; }
+.lock-note { text-align: center; max-width: 280px; }
+
+.pin-pad { width: 100%; display: flex; flex-direction: column; align-items: center; gap: 14px; }
+.pin-dots { display: flex; gap: 16px; height: 18px; align-items: center; }
+.pin-dots span { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--brand); transition: background .12s; }
+.pin-dots span.on { background: var(--brand); }
+.pin-pad-long .pin-dots { gap: 9px; }
+.pin-pad-long .pin-dots span { width: 12px; height: 12px; }
+.pin-pad-long .pin-dots span:nth-child(4) { margin-right: 10px; }
+.pin-msg { min-height: 20px; font-size: 14.5px; font-weight: 600; color: var(--ink-3); text-align: center; }
+.pin-msg.bad { color: var(--danger); }
+.keypad { display: grid; grid-template-columns: repeat(3, 76px); gap: 14px 22px; justify-content: center; }
+.key {
+  width: 76px; height: 76px; border-radius: 50%; border: 1px solid var(--line); background: var(--surface);
+  font: inherit; font-size: 28px; font-weight: 650; color: var(--ink); box-shadow: var(--shadow-1); cursor: pointer;
+  display: grid; place-items: center; transition: transform .08s, background .12s;
+}
+.key:active { transform: scale(.93); background: var(--brand-soft); }
+.key:focus-visible { outline: 3px solid rgba(194, 65, 12, .45); outline-offset: 2px; }
+.key-del { background: transparent; box-shadow: none; border-color: transparent; color: var(--ink-2); }
+.shake { animation: shake .36s; }
+@keyframes shake { 20%, 60% { transform: translateX(-9px); } 40%, 80% { transform: translateX(9px); } }
+.sheet-pin .pin-step { text-align: center; font-size: 17px; font-weight: 700; margin-bottom: 14px; }
+.sheet-pin .pin-pad { padding-bottom: 8px; }
+.recovery-code {
+  margin: 14px 0 18px; padding: 16px; border-radius: var(--radius); text-align: center;
+  font-size: 32px; font-weight: 780; letter-spacing: .12em; font-variant-numeric: tabular-nums;
+  background: var(--brand-soft); color: var(--brand-ink); border: 1px dashed var(--brand-soft-2);
+}
+.drive-list { display: flex; flex-direction: column; gap: 8px; }
+.drive-row {
+  display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 52px; padding: 10px 14px;
+  border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); font: inherit; text-align: left; cursor: pointer;
+}
+.drive-row:hover { background: var(--surface-2); }
+.drive-row span { color: var(--ink-3); font-size: 14px; }
+.drive-row em { color: var(--ok-ink); font-style: normal; font-weight: 650; }
+@media (max-width: 360px) { .keypad { grid-template-columns: repeat(3, 68px); gap: 12px 18px; } .key { width: 68px; height: 68px; } }
+
 .fatal { max-width: 440px; margin: 14vh auto 0; padding: 24px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 12px; }
 .fatal .logo { width: 64px; height: 64px; }
 .fatal h1 { font-size: 22px; }

@@ -1,6 +1,6 @@
 // Release settings. Bump APP_VERSION for every build you send to the shop;
 // `npm run build` copies it into the service worker so phones pick up the update.
-export const APP_VERSION = '0.2.0';
+export const APP_VERSION = '0.3.0';
 
 // Remind him to send a backup when the last one is older than this.
 export const BACKUP_REMIND_DAYS = 3;
@@ -10,3 +10,15 @@ export const DEMO_NO_BASE = 900000;
 
 // A bill left open longer than this isn't counted in "time per bill".
 export const MAX_BILL_MS = 10 * 60 * 1000;
+
+// PIN lock: lock the app after this long without use (and on every start).
+export const LOCK_AFTER_MS = 5 * 60 * 1000;
+
+// Google Drive backup. Paste the OAuth "Web application" client ID from Google
+// Cloud here (see PILOT.md, "Google Drive backup setup"). Empty = feature hidden.
+// A client ID is not a secret: it is safe to commit.
+export const GOOGLE_CLIENT_ID = '';
+// Daily backup files kept in his Drive.
+export const DRIVE_KEEP = 30;
+// With Drive connected, remind him to back up after this many hours.
+export const DRIVE_REMIND_HOURS = 20;
