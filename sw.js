@@ -8,7 +8,7 @@
 // plus a hash of every file, so any change to any file ships as an update.
 //
 // Local development (localhost): network first, so edits show up on reload.
-const VERSION = 'bolo-0.5.1-dev';
+const VERSION = 'bolo-0.5.2-dev';
 const FONTS = 'bolo-fonts'; // survives app updates, so Gujarati text stays right offline
 const SHELL = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css', 'vendor/qrcode.js',

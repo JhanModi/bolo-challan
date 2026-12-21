@@ -7,7 +7,7 @@
 
 import { normalize, nameKey, tokenize, matchItem } from './parser.js';
 
-const MAX = 14;
+const MAX = 20;
 // a generated name is a guess: drop it when it even sounds like another item
 const OTHER_ITEM = 0.75;
 
@@ -50,8 +50,17 @@ export const KNOWN = [
   ['ખમણ', 'khaman', 'खमण'],
   ['પાપડ', 'papad', 'पापड़'],
   ['થેપલા', 'thepla', 'थेपला'],
+  ['લોચો', 'લોચા', 'locho', 'locha', 'लोचो'],
+  ['ખાંડવી', 'khandvi', 'khandavi', 'खांडवी'],
+  ['પાત્રા', 'પાતરા', 'patra', 'patara', 'पात्रा'],
+  ['ફાફડા', 'fafda', 'fafada', 'फाफड़ा'],
+  ['ગાંઠિયા', 'ગાઠિયા', 'gathiya', 'ganthiya', 'gathia', 'गांठिया'],
+  ['મુઠિયા', 'મૂઠિયાં', 'muthiya', 'muthia', 'मुठिया'],
+  ['ખીચું', 'ખીચુ', 'khichu', 'khichiya', 'खीचू'],
+  ['સેવ', 'sev', 'सेव'],
 ];
-const KNOWN_ITEMS = KNOWN.map((names, i) => ({ id: `known-${i}`, gu: names[0], en: names[0], aliases: names }));
+// one entry per name, so a match says which name it was ("Sev Mamra" matches મમરા, one word of two)
+const KNOWN_NAMES = KNOWN.flatMap((names, i) => names.map((n, j) => ({ id: `${i}-${j}`, gu: n, en: n, aliases: [] })));
 
 // ---------------------------------------------------------------- the words that name it
 
@@ -150,56 +159,120 @@ export function toLatin(text) {
 
 // ---------------------------------------------------------------- English letters -> Gujarati
 
-// Chrome set to Gujarati writes English words in Gujarati letters ("ઓટ્સ"), so an
-// item named only in English needs that spelling too. A rough reading is enough:
-// the matcher forgives small spelling differences.
+// Chrome set to Gujarati writes what he says in Gujarati letters, so a name typed in
+// English letters ("Locho", "Dhokla", "Oats") needs its Gujarati spellings. The
+// reading follows how Gujarati is typed in English letters:
+//   a final "a" is long (dhokla = ઢોકળા), "n" before a consonant is a nasal (khandvi =
+//   ખાંડવી), a doubled letter, a word-initial or word-final pair is joined (sattu = સત્તુ,
+//   flakes = ફ્લેક્સ, oats = ઓટ્સ), and other pairs have the unwritten "a" between them
+//   (marchu = મરચું, dhebra = ઢેબરા). Ambiguous letters get both readings: t/d (ત or ટ),
+//   l (લ or ળ), and a consonant + r/y/v (ઢેબરા, but પાત્રા).
 const L_CONS = [['chh', 'છ'], ['ksh', 'ક્ષ'], ['kh', 'ખ'], ['gh', 'ઘ'], ['ch', 'ચ'], ['jh', 'ઝ'], ['th', 'થ'], ['dh', 'ધ'], ['ph', 'ફ'],
-  ['bh', 'ભ'], ['sh', 'શ'], ['ck', 'ક'], ['k', 'ક'], ['c', 'ક'], ['q', 'ક'], ['g', 'ગ'], ['j', 'જ'], ['z', 'ઝ'], ['t', 'ટ'], ['d', 'ડ'],
+  ['bh', 'ભ'], ['sh', 'શ'], ['ck', 'ક'], ['k', 'ક'], ['c', 'ક'], ['q', 'ક'], ['g', 'ગ'], ['j', 'જ'], ['z', 'ઝ'], ['t', 'ત'], ['d', 'દ'],
   ['n', 'ન'], ['p', 'પ'], ['f', 'ફ'], ['b', 'બ'], ['m', 'મ'], ['y', 'ય'], ['r', 'ર'], ['l', 'લ'], ['v', 'વ'], ['w', 'વ'], ['s', 'સ'],
   ['h', 'હ'], ['x', 'ક્સ']];
-const L_VOW = [['aa', 'આ', 'ા'], ['ai', 'ઐ', 'ૈ'], ['au', 'ઔ', 'ૌ'], ['ee', 'ઈ', 'ી'], ['oo', 'ઊ', 'ૂ'], ['a', 'અ', ''],
-  ['i', 'ઇ', 'િ'], ['u', 'ઉ', 'ુ'], ['e', 'એ', 'ે'], ['o', 'ઓ', 'ો']];
+const RETRO = { 'ત': 'ટ', 'થ': 'ઠ', 'દ': 'ડ', 'ધ': 'ઢ' };
+// [letters, vowel on its own, vowel sign]; "oa" / "ea" / "ou" are English spellings of one vowel
+const L_VOW = [['aa', 'આ', 'ા'], ['ai', 'ઐ', 'ૈ'], ['au', 'ઔ', 'ૌ'], ['ee', 'ઈ', 'ી'], ['oo', 'ઊ', 'ૂ'], ['oa', 'ઓ', 'ો'], ['ea', 'ઈ', 'ી'],
+  ['ou', 'ઉ', 'ુ'], ['a', 'અ', ''], ['i', 'ઇ', 'િ'], ['u', 'ઉ', 'ુ'], ['e', 'એ', 'ે'], ['o', 'ઓ', 'ો']];
 const startsAt = (s, i, list) => list.find(([l]) => s.startsWith(l, i));
 
-export function latinToGu(word) {
+/** Split English letters into consonants and vowels: "khandvi" -> kh a n d v i. */
+function latinUnits(word) {
   const s = word.toLowerCase().replace(/[^a-z]/g, '');
-  let out = '';
-  let afterCons = false;
+  const out = [];
   for (let i = 0; i < s.length;) {
-    // a final "y" after a vowel or consonant sounds "ી" ("barley", "soy")
-    if (s[i] === 'y' && i === s.length - 1 && i > 0) { out = out.replace(/ે$/, ''); out += afterCons ? 'ી' : 'ઈ'; break; }
     const v = startsAt(s, i, L_VOW);
-    if (v) {
-      out += afterCons ? v[2] : v[1];
-      i += v[0].length;
-      while (i < s.length && startsAt(s, i, L_VOW) && !startsAt(s, i, L_VOW.slice(0, 5))) i++; // "oats": the "a" is silent
-      afterCons = false;
-      continue;
-    }
+    if (v) { out.push({ v: true, lat: v[0], ind: v[1], sign: v[2] }); i += v[0].length; continue; }
     const c = startsAt(s, i, L_CONS);
-    if (!c) { i++; continue; }
-    if (afterCons) out += '્';
-    out += c[1];
-    i += c[0].length;
-    afterCons = true;
+    if (c) { out.push({ v: false, lat: c[0], gu: c[1] }); i += c[0].length; continue; }
+    i++;
   }
   return out;
+}
+
+/** One reading of a word in English letters as Gujarati. retro: t/d as ટ/ડ; lateral: l as ળ; join: tr = ત્ર. */
+export function latinToGu(word, { retro = false, lateral = false, join = false } = {}) {
+  const u = latinUnits(word);
+  let out = '';
+  for (let i = 0; i < u.length; i++) {
+    const x = u[i];
+    const prev = u[i - 1];
+    const next = u[i + 1];
+    if (x.v) {
+      if (prev && !prev.v) {
+        // after a consonant: a sign; a final "a" is long; a final "y"-like "i" is long
+        if (x.lat === 'a' && !next) out += 'ા';
+        else if (x.lat === 'i' && !next) out += 'ી';
+        else out += x.sign;
+      } else out += prev?.v && x.lat === 'a' ? 'આ' : x.ind; // "juar" = જુઆર
+      continue;
+    }
+    // a final "y" after a vowel or consonant sounds "ી" ("barley", "soy")
+    if (x.lat === 'y' && !next && prev) {
+      const afterSign = /ે$/.test(out);                               // "barley": બાર્લી, not બરલેઈ
+      out = out.replace(/ે$/, '');
+      out += prev.v && !afterSign ? 'ઈ' : 'ી';
+      continue;
+    }
+    // "n" (or "m" before p/b) before another consonant is a nasal: khandvi, hing, ambli
+    if (next && !next.v && prev?.v && (x.lat === 'n' || (x.lat === 'm' && ['p', 'b', 'bh', 'ph'].includes(next.lat)))) { out += 'ં'; continue; }
+    let g = x.gu;
+    if (retro && RETRO[g]) g = RETRO[g];
+    if (lateral && g === 'લ' && i > 0) g = 'ળ';
+    out += g;
+    // a consonant followed by another consonant: joined, or with the unwritten "a" between
+    // (not before a final "y", which is a vowel: "carry" = કર્રી)
+    if (next && !next.v && !(next.lat === 'y' && !u[i + 2])) {
+      const joined = next.lat === x.lat || i === 0 || !u[i + 2] || (join && ['r', 'y', 'v', 'w'].includes(next.lat));
+      if (joined) out += '્';
+    }
+  }
+  return out;
+}
+
+/** Other endings people use for the same word in English letters: locho / locha / lochu. */
+export function latinVariants(word) {
+  const w = word.toLowerCase();
+  const out = [];
+  const add = (v) => { if (v && v !== w && !out.includes(v)) out.push(v); };
+  if (/o$/.test(w)) { add(w.replace(/o$/, 'a')); add(w.replace(/o$/, 'u')); }
+  else if (/[^a]a$/.test(w)) add(w.replace(/a$/, 'o'));
+  else if (/u$/.test(w)) add(w.replace(/u$/, 'a'));
+  // first syllable o / u, but not in "oo", "oa", "ou" (one vowel): jowar / juwar, not sooji / suoji
+  if (/^[^aeiou]+o(?![aeiou])/.test(w)) add(w.replace(/^([^aeiou]+)o/, '$1u'));
+  else if (/^[^aeiou]+u(?![aeiou])/.test(w)) add(w.replace(/^([^aeiou]+)u/, '$1o'));
+  return out;
+}
+
+/** All the Gujarati readings of an English-letter word, most likely first. */
+export function latinReadings(word) {
+  const w = word.toLowerCase();
+  const hasTD = /[td]/.test(w);
+  const hasL = /.l/.test(w);
+  const hasJoin = /[aeiou][bcdfghjklmnpqstvwxz]h?[rvwy][aeiou]/.test(w);
+  const forms = [latinToGu(word)];
+  if (hasTD && hasL) forms.push(latinToGu(word, { retro: true, lateral: true }));
+  if (hasTD) forms.push(latinToGu(word, { retro: true }));
+  if (hasL) forms.push(latinToGu(word, { lateral: true }));
+  if (hasJoin) forms.push(latinToGu(word, { join: true }), latinToGu(word, { join: true, retro: hasTD }));
+  return [...new Set(forms)];
 }
 
 // ---------------------------------------------------------------- suggest
 
 /**
- * New "other names" for an item: { gu, en, aliases } as typed in the editor.
- * catalog: every item, so names other items answer to are left out.
- * Returns the names to add, best first (at most 16).
+ * New "other names" for an item. name: what he typed, in Gujarati or English
+ * letters (gu / en are read too, for items that have both). catalog: every item, so
+ * names other items answer to are left out. Returns the names to add, best first.
  */
-export function suggestNames({ id, gu = '', en = '', aliases = [] } = {}, catalog = []) {
+export function suggestNames({ id, name = '', gu = '', en = '', aliases = [] } = {}, catalog = []) {
   const others = catalog.filter((c) => c.id !== id);
-  const have = [gu, en, ...aliases].filter(Boolean);
+  const have = [name, gu, en, ...aliases].filter(Boolean);
   const keys = new Set(have.map(nameKey).filter(Boolean));
   const out = [];
-  const offer = (name) => {
-    const n = String(name || '').normalize('NFC').trim();
+  const offer = (n0) => {
+    const n = String(n0 || '').normalize('NFC').trim();
     if (out.length >= MAX || !n || n.length > 40) return;
     const k = nameKey(n);
     if (!k || keys.has(k)) return;                                    // the matcher hears it already
@@ -209,24 +282,60 @@ export function suggestNames({ id, gu = '', en = '', aliases = [] } = {}, catalo
     keys.add(k);
     out.push(n);
   };
+  // a phrase's variants, one word changed at a time (the rest as base() writes them), mixed
+  // so every word gets a turn: "sev mamra" -> sev mamro, hev mamra, ...
+  const perWord = (phrase, fn, base = (x) => x) => {
+    const ws = phrase.split(' ');
+    const lists = ws.map((x, i) => fn(x).map((v) => ws.map((y, j) => (j === i ? v : base(y))).join(' ')));
+    const mixed = [];
+    for (let k = 0; lists.some((l) => k < l.length); k++) for (const l of lists) if (k < l.length) mixed.push(l[k]);
+    return mixed;
+  };
+  const gu0 = (x) => latinReadings(x)[0];
 
-  const words = [...new Set([gu, en].flatMap(coreWords))];
-  // 1. what it's called elsewhere: હળદર -> haldi, turmeric (its name must be one of the group's)
+  const words = [...new Set([name, gu, en].flatMap(coreWords))];
+  // 1. what it's called elsewhere: હળદર -> haldi, turmeric. Its whole name must be one of the
+  // group's: "Methi Gota" is not methi, so it doesn't get "fenugreek". A known thing typed in
+  // English letters ("Puffed rice") is then read from its Gujarati name (મમરા), not spelled out.
+  const guWords = words.filter(isGu);
+  const known = new Set();
   for (const w of words) {
-    const m = matchItem(normalize(w).split(' '), KNOWN_ITEMS);
-    if (m.itemId && m.score >= 0.9) KNOWN[Number(m.itemId.split('-')[1])].forEach(offer);
+    const n = w.split(' ').length;
+    const m = matchItem(normalize(w).split(' '), KNOWN_NAMES.filter((x) => x.gu.split(' ').length === n));
+    if (!m.itemId || m.score < 0.9) continue;
+    const group = KNOWN[Number(m.itemId.split('-')[0])];
+    group.forEach(offer);
+    known.add(w);
+    const g = group.find(isGu);
+    if (g && !guWords.includes(g)) guWords.push(g);
   }
   // 2. Gujarati words: other spellings and accents, and the word in English letters
-  const guWords = words.filter(isGu);
   for (const w of guWords) {
-    const parts = w.split(' ');
-    const vars = parts.length === 1 ? guVariants(w) : guVariants(parts[0]).map((v) => [v, ...parts.slice(1)].join(' '));
+    const vars = perWord(w, guVariants);
     vars.slice(0, 3).forEach(offer);
-    offer(toLatin(w));
+    const lat = toLatin(w);
+    offer(lat);
+    perWord(lat, latinVariants).forEach(offer);
     if (vars[0]) offer(toLatin(vars[0]));
     vars.slice(3).forEach(offer);
   }
-  // 3. named only in English: how Chrome set to Gujarati writes it ("Oats" -> "ઓટ્સ")
-  if (!guWords.length) for (const w of words.filter(isLatin)) offer(w.split(' ').map(latinToGu).join(' '));
-  return out;
+  // 3. words in English letters, when that is all it's called ("Locho"): how Chrome writes
+  // them in Gujarati, other endings, accents. An item with a Gujarati name has that read
+  // instead: its English name is English ("gram flour"), not Gujarati in English letters.
+  for (const w of words.some(isGu) ? [] : words.filter((x) => isLatin(x) && !known.has(x))) {
+    const reading = w.split(' ').map(gu0).join(' ');
+    const readings = [reading, ...perWord(w, (x) => latinReadings(x).slice(1), gu0)];
+    offer(reading);                                                    // locho -> લોચો
+    const latVars = perWord(w, latinVariants);
+    latVars.forEach(offer);                                            // locha, lochu
+    const first = perWord(reading, guVariants);
+    first.slice(0, 3).forEach(offer);                                  // લોચા, લુચો, લોછો
+    readings.slice(1).forEach(offer);                                  // ઢોકળા for dhokla
+    latVars.forEach((v) => offer(v.split(' ').map(gu0).join(' ')));
+    readings.slice(1).forEach((r) => perWord(r, guVariants).slice(0, 2).forEach(offer));
+    first.slice(3).forEach(offer);
+  }
+  // typed with a capital ("Locho"): suggest "Locha" the same way
+  const cap = /^[A-Z]/.test(name || en);
+  return cap ? out.map((n) => (isLatin(n) ? n.replace(/\b[a-z]/g, (c) => c.toUpperCase()) : n)) : out;
 }

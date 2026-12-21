@@ -44,7 +44,7 @@ const DAY = 86400000;
 const HF_COUNT_MS = 5000;           // time to add "કસ્ટમર …" / "પેમેન્ટ …" after "બસ"
 const HF_COUNT_SHORT_MS = 2000;     // "પેમેન્ટ …" was said: that is usually the last thing
 const HF_OPEN_IDLE_MS = 3 * 60000;  // a bill nobody spoke to for 3 minutes stops taking shop talk as items
-const HF_SLEEP_MS = 20 * 60000;     // 20 quiet minutes: stop the mic, let the screen sleep
+const HF_REST_MS = 20 * 60000;      // 20 quiet minutes on battery: let the screen sleep (the mic stays on while it is lit)
 const HF_NEXT_MS = 15000;           // "કસ્ટમર" … pause … "રમેશભાઈ": the name may come as the next utterance
 
 const now = new Date();
@@ -139,6 +139,7 @@ async function init() {
     navigator.serviceWorker.register('sw.js').catch((e) => logError('sw', e?.message, e?.stack));
     watchUpdates();
   }
+  watchCharger();
   state.persisted = await ensurePersistent();
 }
 
@@ -198,7 +199,10 @@ function checkIdle() {
 
 function lockApp() {
   if (!pinIsOn(state.settings) || isLocked()) return;
-  if (rec?.busy) rec.abort(); // hands-free stays on and listens again after unlocking
+  // locked means the mic is off: hands-free listens again once the PIN is typed, and
+  // until then the screen may sleep (nothing to listen for behind the lock)
+  if (rec?.busy) rec.abort();
+  releaseWake();
   stopCountdown();
   while (topSheet()) topSheet().close('lock');
   showLock({
@@ -454,12 +458,15 @@ function renderBackupBanner() {
   if (due?.google && navigator.onLine) drive.loadGis().catch(() => {}); // ready before the tap
 }
 
+/** The item's name in the other language, or '' when it only has one name ("Locho"). */
+const otherName = (c) => { const o = getLang() === 'en' ? c.gu : c.en; return o && o !== itemName(c, getLang()) ? o : ''; };
+
 function productTiles(compact = false) {
   return state.catalog.filter((c) => c.active !== false).map((c) => `
     <button class="tile ${compact ? 'tile-compact' : ''}" data-action="${compact ? 'choose-item' : 'tap-item'}" data-id="${esc(c.id)}" style="--h:${Number(c.hue) || 0}">
       <span class="tile-swatch" aria-hidden="true"></span>
       <span class="tile-name">${esc(itemName(c, getLang()))}</span>
-      <span class="tile-sub">${esc(getLang() === 'en' ? c.gu : c.en)}</span>
+      <span class="tile-sub">${esc(otherName(c))}</span>
       <span class="tile-price">${money(c.price)}<small>${esc(t(c.unit === 'pc' ? 'per_pc' : 'per_kg'))}</small></span>
     </button>`).join('');
 }
@@ -902,7 +909,7 @@ function toggleMic(target = 'order') {
 const hf = {
   on: false,          // hands-free listening is running
   stopped: false,     // he switched it off: don't start it again by itself this session
-  sleeping: false,    // switched off after a long quiet spell
+  resting: false,     // a long quiet spell on battery: the screen may sleep; "હેલો" wakes it up again
   open: false,        // between "હેલો" and "બસ"
   closing: false,     // after "બસ": save as soon as the bill is ready
   saidPayment: false, // "પેમેન્ટ …" heard for this bill: save sooner
@@ -928,9 +935,13 @@ function hfMount() {
   if (hf.on) { requestWake(); syncListening(); if (hf.closing) afterBillChange(); } else autoListen();
 }
 
-/** Hands-free starts by itself once the microphone has been allowed (the first time needs a tap). */
+/**
+ * Hands-free starts by itself once the microphone has been allowed (the first time
+ * needs a tap): whenever the bill screen opens, the app comes back to the front, or
+ * the screen is turned on again. So "હેલો" is all it takes, unless he tapped it off.
+ */
 async function autoListen() {
-  if (hf.on || hf.stopped || hf.sleeping || !state.settings.handsFree || !speechSupported() || !canListenHere()) return;
+  if (hf.on || hf.stopped || !state.settings.handsFree || !speechSupported() || !canListenHere()) return;
   let granted = false;
   try { granted = (await navigator.permissions?.query({ name: 'microphone' }))?.state === 'granted'; } catch { /* no Permissions API: wait for a tap */ }
   if (granted && !hf.on && !hf.stopped && canListenHere()) startListening();
@@ -938,7 +949,7 @@ async function autoListen() {
 
 function startListening({ open = false } = {}) {
   ensureRec();
-  Object.assign(hf, { on: true, sleeping: false, retry: 0, feedback: null, interim: '' });
+  Object.assign(hf, { on: true, resting: false, retry: 0, feedback: null, interim: '' });
   hf.lastHeard = hf.lastAct = Date.now();
   requestWake();
   if (open) openBill();
@@ -946,9 +957,8 @@ function startListening({ open = false } = {}) {
 }
 
 function stopListening(reason = 'user') {
-  Object.assign(hf, { on: false, open: false, closing: false, saveNow: false, held: false, paused: false, next: null, pending: null, interim: '', feedback: null, problemShown: null });
+  Object.assign(hf, { on: false, open: false, closing: false, saveNow: false, held: false, paused: false, resting: false, next: null, pending: null, interim: '', feedback: null, problemShown: null });
   hf.stopped = reason === 'user';
-  hf.sleeping = reason === 'sleep';
   stopCountdown();
   clearTimeout(hf.restartTimer);
   releaseWake();
@@ -965,12 +975,12 @@ function syncListening() {
   renderHF();
 }
 
-function hfPause() { // the app went to the background (Chrome stops the mic there anyway)
+function hfPause() { // the app went to the background or the screen went off (Chrome stops the mic there anyway)
   stopCountdown();
   if (hf.on) rec?.abort();
 }
 
-function hfResume() { // back to the front, or unlocked
+function hfResume() { // back to the front, the screen turned on again, or unlocked
   if (hf.on) { requestWake(); syncListening(); if (hf.closing) afterBillChange(); } else if (state.view === 'bill') autoListen();
 }
 
@@ -978,12 +988,42 @@ function hfTick() {
   if (!hf.on) return;
   const now = Date.now();
   if (hf.open && now - hf.lastAct > HF_OPEN_IDLE_MS) { hf.open = false; setVoice('done', t('hf_closed_idle')); }
-  if (!hf.open && !hf.closing && !topSheet() && now - hf.lastHeard > HF_SLEEP_MS) stopListening('sleep');
+  if (!hf.open && !hf.closing && !hf.resting && !onCharger && !topSheet() && now - hf.lastHeard > HF_REST_MS) rest();
+}
+
+/**
+ * Nobody has spoken for a long while and the phone is on battery: stop keeping the
+ * screen on. The mic keeps listening while the screen is lit, so "હેલો" still works
+ * and keeps it on; once it goes dark Chrome stops the mic, and turning the screen on
+ * starts it again by itself. No tap either way.
+ */
+function rest() {
+  hf.resting = true;
+  releaseWake();
+  renderHF();
+}
+
+function wakeUp() {
+  if (!hf.resting) return;
+  hf.resting = false;
+  requestWake();
+  renderHF();
+}
+
+// On the charger the screen stays on all day, so "હેલો" always works. On battery it
+// rests after a quiet spell. (Battery API: Chrome; elsewhere it counts as battery.)
+let onCharger = false;
+function watchCharger() {
+  navigator.getBattery?.().then((b) => {
+    const update = () => { onCharger = b.charging; if (onCharger && hf.on) wakeUp(); };
+    update();
+    b.addEventListener('chargingchange', update);
+  }).catch(() => {});
 }
 
 /** Hands-free needs the screen on: the mic stops when the phone sleeps. */
 async function requestWake() {
-  if (hf.wake || !('wakeLock' in navigator) || document.visibilityState !== 'visible') return;
+  if (hf.wake || hf.resting || isLocked() || !('wakeLock' in navigator) || document.visibilityState !== 'visible') return;
   try {
     const w = await navigator.wakeLock.request('screen');
     if (!hf.on) { w.release().catch(() => {}); return; }
@@ -1031,6 +1071,7 @@ const cartSig = () => JSON.stringify([state.cart.lines.map((l) => [l.itemId, l.q
 
 function hfHeard(alts) {
   hf.lastHeard = Date.now();
+  wakeUp(); // someone is talking again: keep the screen on
   hf.retry = 0;
   hf.interim = '';
   const before = cartSig();
@@ -1399,7 +1440,6 @@ function renderHF() {
     card.classList.remove('is-hf');
     delete card.dataset.phase;
     bar.innerHTML = state.settings.handsFree && speechSupported() ? chips : '';
-    if (hf.sleeping) $('#voice-live').textContent = t('hf_slept');
     return;
   }
   card.classList.add('is-hf');
@@ -1418,7 +1458,7 @@ function renderHF() {
   if (hf.next) text = nextPrompt();
   card.dataset.phase = phase;
   $('#voice-status').textContent = text;
-  $('#voice-live').textContent = hf.interim ? `“${hf.interim}”` : hf.feedback?.text || (phase === 'standby' ? t('hf_standby_hint') : '');
+  $('#voice-live').textContent = hf.interim ? `“${hf.interim}”` : hf.feedback?.text || (phase === 'standby' ? t(hf.resting ? 'hf_resting' : 'hf_standby_hint') : '');
   $('#mic').setAttribute('aria-label', t('hf_stop'));
   const left = Math.max(0, hf.due - Date.now());
   bar.innerHTML = `${phase === 'saving' ? `<div class="hf-count">
@@ -1655,8 +1695,8 @@ function priceRows(withToggle) {
     <div class="cat-row ${c.active === false ? 'is-off' : ''}" style="--h:${Number(c.hue) || 0}">
       <span class="dot"></span>
       ${withToggle
-        ? `<span class="cat-name"><b>${esc(c.gu)}</b><span>${esc(c.en)}</span></span>`
-        : `<button class="cat-name" data-action="edit-item" data-id="${esc(c.id)}"><b>${esc(c.gu)}</b><span>${esc(c.en)}${c.active === false ? ` · ${esc(t('inactive'))}` : ''}</span></button>`}
+        ? `<span class="cat-name"><b>${esc(itemName(c, getLang()))}</b><span>${esc(otherName(c))}</span></span>`
+        : `<button class="cat-name" data-action="edit-item" data-id="${esc(c.id)}"><b>${esc(itemName(c, getLang()))}</b><span>${esc([otherName(c), c.active === false ? t('inactive') : ''].filter(Boolean).join(' · '))}</span></button>`}
       <label class="price-input"><span>₹</span><input type="number" inputmode="decimal" min="0" max="${MAX_PRICE}" step="any" value="${c.price}" data-price="${esc(c.id)}" aria-label="${esc(t('price'))} ${esc(c.gu)}" /><small>${esc(t(c.unit === 'pc' ? 'per_pc' : 'per_kg'))}</small></label>
       ${withToggle
         ? `<label class="switch switch-sm" aria-label="${esc(t('active'))} ${esc(c.gu)}"><input type="checkbox" data-active="${esc(c.id)}" ${c.active !== false ? 'checked' : ''} /><span class="switch-ui"></span></label>`
@@ -1854,11 +1894,12 @@ function renderSettings() {
 function openItemEditor(id) {
   const existing = itemById(id);
   const it = existing || { id: '', gu: '', en: '', unit: 'kg', price: '', hue: Math.floor(Math.random() * 360), aliases: [], active: true };
+  // one name, in Gujarati or English letters; an item that has both shows the one for the app's language
+  const oldName = existing ? itemName(existing, getLang()) : '';
   const s = openSheet({
     title: existing ? t('edit_item') : t('new_item'),
     body: `<form class="item-form" autocomplete="off">
-      <label class="field"><span>${esc(t('name_gu'))}</span><input name="gu" maxlength="40" value="${esc(it.gu)}" ${existing ? '' : 'autofocus'} /></label>
-      <label class="field"><span>${esc(t('name_en'))}</span><input name="en" maxlength="40" value="${esc(it.en)}" /></label>
+      <label class="field"><span>${esc(t('item_name'))}</span><input name="name" maxlength="40" value="${esc(oldName)}" ${existing ? '' : 'autofocus'} /><small class="muted">${esc(t('item_name_hint'))}</small></label>
       <div class="form-row">
         <label class="field"><span>${esc(t('price'))}</span><input name="price" type="number" inputmode="decimal" min="0" max="${MAX_PRICE}" step="any" value="${esc(it.price)}" /></label>
         <div class="field"><span>${esc(t('unit'))}</span><div class="seg" role="radiogroup">
@@ -1907,12 +1948,16 @@ function openItemEditor(id) {
     else if (e.key === 'Backspace' && !aliasIn.value && names.length) { names.pop(); drawNames(); }
   });
   aliasIn.addEventListener('blur', takeTyped);
-  const typedNames = () => ({ id: it.id, gu: form.querySelector('[name="gu"]').value.trim(), en: form.querySelector('[name="en"]').value.trim(), aliases: names });
+  const nameIn = form.querySelector('[name="name"]');
+  // an item with two names keeps the other one: it is a name it has, and with a Gujarati
+  // name there, its English name is read as English ("Wheat flour"), not spelled in Gujarati
+  const other = existing && existing.gu !== existing.en ? (getLang() === 'en' ? { gu: existing.gu } : { en: existing.en }) : {};
+  const forNames = (nm) => ({ id: it.id, name: nm, ...other, aliases: names });
   form.querySelector('[data-gen]').addEventListener('click', () => {
     takeTyped();
-    const cur = typedNames();
-    if (!cur.gu && !cur.en) { toast(t('name_required'), 'error'); form.querySelector('[name="gu"]').focus(); return; }
-    const made = suggestNames(cur, state.catalog);
+    const nm = nameIn.value.trim();
+    if (!nm) { toast(t('name_required'), 'error'); nameIn.focus(); return; }
+    const made = suggestNames(forNames(nm), state.catalog);
     generated = true;
     fresh = new Set(made);
     addNames(made);
@@ -1924,15 +1969,21 @@ function openItemEditor(id) {
     e.preventDefault();
     takeTyped();
     const f = new FormData(form);
-    const gu = f.get('gu').trim();
-    const en = f.get('en').trim();
+    const nm = f.get('name').trim();
     const price = parseFloat(f.get('price'));
-    if (!gu && !en) { toast(t('name_required'), 'error'); return; }
+    if (!nm) { toast(t('name_required'), 'error'); nameIn.focus(); return; }
     if (!(price >= 0) || price > MAX_PRICE) { toast(t(price > MAX_PRICE ? 'price_too_high' : 'price_required'), 'error'); return; }
+    const renamed = !!existing && nm !== oldName;
+    // a new item has one name; renaming changes the name for the app's language and
+    // keeps the other, and the old name stays as an other name so he can still say it
+    let { gu, en } = it;
+    if (!existing || existing.gu === existing.en) gu = en = nm;
+    else if (renamed) { if (getLang() === 'en') en = nm; else gu = nm; }
+    if (renamed && oldName && !names.includes(oldName)) names.push(oldName);
     // he didn't press the button: a new item (or a renamed one) gets its other names anyway
-    const auto = !generated && (!existing || gu !== existing.gu || en !== existing.en) ? suggestNames({ id: it.id, gu, en, aliases: names }, state.catalog) : [];
+    const auto = !generated && (!existing || renamed) ? suggestNames(forNames(nm), state.catalog) : [];
     const next = {
-      ...it, gu: gu || en, en: en || gu, price, unit, active: form.querySelector('[name="active"]').checked,
+      ...it, gu, en, price, unit, active: form.querySelector('[name="active"]').checked,
       aliases: [...new Set([...names, ...auto])],
       id: it.id || `item-${Date.now().toString(36)}`,
     };
@@ -1944,7 +1995,7 @@ function openItemEditor(id) {
     renderSettings();
   });
   s.el.querySelector('[data-del]')?.addEventListener('click', async () => {
-    if (!(await confirmDialog(t('delete_item_confirm', { item: it.gu }), { ok: t('delete'), danger: true }))) return;
+    if (!(await confirmDialog(t('delete_item_confirm', { item: oldName }), { ok: t('delete'), danger: true }))) return;
     state.catalog = state.catalog.filter((c) => c.id !== it.id);
     persistCatalog();
     s.close('del');

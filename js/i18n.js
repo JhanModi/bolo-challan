@@ -204,8 +204,8 @@ const S = {
   add_item: ['નવી વસ્તુ', 'Add item'],
   edit_item: ['વસ્તુ બદલો', 'Edit item'],
   new_item: ['નવી વસ્તુ', 'New item'],
-  name_gu: ['નામ (ગુજરાતી)', 'Name (Gujarati)'],
-  name_en: ['નામ (English)', 'Name (English)'],
+  item_name: ['નામ', 'Name'],
+  item_name_hint: ['ગુજરાતી કે અંગ્રેજી અક્ષરોમાં, જેમ ફાવે: લોચો કે Locho', 'In Gujarati or English letters, whichever is easier: લોચો or Locho'],
   unit: ['એકમ', 'Unit'],
   unit_kg: ['કિલો પ્રમાણે', 'Per kg'],
   unit_pc: ['નંગ પ્રમાણે', 'Per piece'],
@@ -389,8 +389,8 @@ const S = {
 
   // hands-free billing (v0.5)
   hf_setting: ['હાથ લગાડ્યા વગર બિલ (હેલો … બસ)', 'Hands-free billing (Hello … bas)'],
-  hf_setting_hint: ['માઇક ચાલુ રહે છે અને સ્ક્રીન બંધ થતી નથી. “હેલો” બોલો એટલે બિલ શરૂ, “બસ” બોલો એટલે સેવ.', 'The mic stays on and the screen stays awake. Say “Hello” to start a bill and “bas” to save it.'],
-  hf_off_hint: ['માઇક એક વાર દબાવો, પછી બોલીને જ બિલ બનાવો', 'Tap the mic once, then make bills just by speaking'],
+  hf_setting_hint: ['માઇક ચાલુ રહે છે, દબાવવું નથી પડતું. “હેલો” બોલો એટલે બિલ શરૂ, “બસ” બોલો એટલે સેવ. ચાર્જિંગમાં હોય ત્યારે સ્ક્રીન આખો દિવસ ચાલુ રહે છે.', 'The mic stays on, no tapping needed. Say “Hello” to start a bill and “bas” to save it. On the charger the screen stays on all day.'],
+  hf_off_hint: ['પહેલી વાર માઇક દબાવીને મંજૂરી આપો. પછી એ જાતે સાંભળે છે: ફક્ત “હેલો” બોલો.', 'Tap the mic the first time to allow it. After that it listens by itself: just say “Hello”.'],
   hf_standby: ['સાંભળે છે · બિલ માટે “હેલો” બોલો', 'Listening · say “Hello” to start a bill'],
   hf_standby_hint: ['“હેલો” પછી બધી વસ્તુઓ, પછી “બસ”', '“Hello”, then every item, then “bas”'],
   hf_open: ['બિલ ચાલુ · વસ્તુઓ બોલો, પછી “બસ”', 'Bill open · say the items, then “bas”'],
@@ -404,7 +404,7 @@ const S = {
   hf_save_now: ['હમણાં સેવ', 'Save now'],
   hf_not_order: ['બિલમાં ઉમેર્યું નહીં', 'Not added to the bill'],
   hf_say_hello: ['બિલ ચાલુ નથી: પહેલાં “હેલો” બોલો', 'No bill open: say “Hello” first'],
-  hf_slept: ['લાંબો સમય કોઈ ન બોલ્યું, એટલે માઇક બંધ કર્યું. ફરી શરૂ કરવા માઇક દબાવો.', 'Nobody spoke for a long time, so the mic stopped. Tap the mic to start again.'],
+  hf_resting: ['ઘણી વારથી શાંતિ છે, એટલે સ્ક્રીન બંધ થઈ શકે. સ્ક્રીન ચાલુ કરીને “હેલો” બોલો.', 'Quiet for a while, so the screen may turn off. Turn it on and say “Hello”.'],
   hf_say_pay: ['રોકડા, યુપીઆઈ કે ઉધાર બોલો', 'Say cash, UPI or udhaar'],
   hf_say_edit: ['વસ્તુ અને નવો જથ્થો બોલો: “ઘઉં ત્રણ કિલો”', 'Say the item and the new quantity: “wheat 3 kilo”'],
   hf_closed_idle: ['ઘણી વારથી કંઈ ન બોલ્યા: ફરી “હેલો” બોલો', 'Nothing said for a while: say “Hello” again'],
@@ -427,7 +427,7 @@ const S = {
   cmdl_edit: ['જથ્થો બદલો', 'change a line'],
   cmdl_end: ['સેવ', 'save'],
   help_9_t: ['હાથ લગાડ્યા વગર', 'Hands-free'],
-  help_9: ['માઇક એક વાર દબાવો. પછી “હેલો” બોલો, બધી વસ્તુઓ બોલો, અને “બસ” બોલો. ગ્રાહક માટે “કસ્ટમર રમેશભાઈ”, ચુકવણી માટે “પેમેન્ટ રોકડા / યુપીઆઈ / ઉધાર”. જથ્થો બદલવા “એડિટ ઘઉં ત્રણ કિલો”, વસ્તુ કાઢવા “એડિટ ચણા કાઢો”, આખું બિલ રદ કરવા “કેન્સલ”. “બસ” પછી થોડી સેકન્ડમાં બિલ જાતે સેવ થાય છે; ત્યાં સુધી ગ્રાહક અને ચુકવણી બોલી શકાય. સ્ક્રીન પર સવાલ આવે તો “હા” કે “ના”.', 'Tap the mic once. Then say “Hello”, every item, and “bas”. For the customer say “Customer Rameshbhai”; for payment “Payment cash / UPI / udhaar”. To change a quantity say “Edit wheat 3 kilo”, to remove an item “Edit besan remove”, to drop the whole bill “Cancel”. A few seconds after “bas” the bill saves itself; until then you can still say the customer and payment. When the screen asks something, say “yes” or “no”.'],
+  help_9: ['પહેલી વાર માઇક દબાવીને મંજૂરી આપો; પછી એ જાતે સાંભળે છે. “હેલો” બોલો, બધી વસ્તુઓ બોલો, અને “બસ” બોલો. ગ્રાહક માટે “કસ્ટમર રમેશભાઈ”, ચુકવણી માટે “પેમેન્ટ રોકડા / યુપીઆઈ / ઉધાર”. જથ્થો બદલવા “એડિટ ઘઉં ત્રણ કિલો”, વસ્તુ કાઢવા “એડિટ ચણા કાઢો”, આખું બિલ રદ કરવા “કેન્સલ”. “બસ” પછી થોડી સેકન્ડમાં બિલ જાતે સેવ થાય છે; ત્યાં સુધી ગ્રાહક અને ચુકવણી બોલી શકાય. સ્ક્રીન પર સવાલ આવે તો “હા” કે “ના”.', 'Tap the mic the first time to allow it; after that it listens by itself. Say “Hello”, every item, and “bas”. For the customer say “Customer Rameshbhai”; for payment “Payment cash / UPI / udhaar”. To change a quantity say “Edit wheat 3 kilo”, to remove an item “Edit besan remove”, to drop the whole bill “Cancel”. A few seconds after “bas” the bill saves itself; until then you can still say the customer and payment. When the screen asks something, say “yes” or “no”.'],
 };
 
 let lang = 'gu';

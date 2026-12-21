@@ -1,11 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { suggestNames, guVariants, toLatin, latinToGu, coreWords, KNOWN } from '../js/names.js';
+import { suggestNames, guVariants, toLatin, latinToGu, latinReadings, coreWords, KNOWN } from '../js/names.js';
 import { parseOrder, matchItem, normalize } from '../js/parser.js';
 import { DEFAULT_CATALOG as CAT } from '../js/catalog.js';
 
-const newItem = (gu, en = '') => ({ id: 'item-new', gu, en, aliases: [] });
+// a new item has one name, in Gujarati or English letters, as the editor saves it
+const newItem = (name) => ({ id: 'item-new', name, gu: name, en: name, aliases: [] });
 const withItem = (it, names) => [...CAT, { ...it, unit: 'kg', price: 100, aliases: names }];
+const heardAs = (cat, said) => parseOrder(said, cat).lines[0]?.itemId;
 
 test('the words that name an item', () => {
   assert.deepEqual(coreWords('જુવારનો લોટ'), ['જુવાર']);
@@ -20,7 +22,19 @@ test('Gujarati in English letters, the way people type it', () => {
   assert.equal(toLatin('સાબુદાણા'), 'sabudana');
   assert.equal(toLatin('કોદરી'), 'kodri');
   assert.equal(toLatin('જોવાર'), 'jowar');
-  assert.equal(latinToGu('oats'), 'ઓટ્સ');
+});
+
+test('English letters, the way Chrome writes them in Gujarati', () => {
+  assert.equal(latinToGu('locho'), 'લોચો');
+  assert.equal(latinToGu('khandvi'), 'ખંદવી');
+  assert.equal(latinToGu('carry'), 'કર્રી');                  // a final "y" is a vowel, not ર્ + ી
+  assert.equal(latinToGu('barley'), 'બરલી');
+  for (const w of ['oats', 'dhokla', 'sattu', 'kopra', 'flakes', 'soy', 'puffy']) {
+    for (const r of latinReadings(w)) assert.ok(!/્[ા-ૌ]/.test(r), `${w}: ${r}`); // no vowel sign on a joined letter
+  }
+  assert.ok(latinReadings('oats').includes('ઓટ્સ'));          // t heard as ટ
+  assert.ok(latinReadings('dhokla').includes('ઢોકળા'));       // d as ઢ, l as ળ
+  assert.ok(latinReadings('kopra').includes('કોપ્રા'));
 });
 
 test('accents and mishearings', () => {
@@ -38,7 +52,29 @@ test('known things get their names in other languages', () => {
   for (const w of ['haldi', 'turmeric', 'हल्दी', 'haldar', 'હલદર']) assert.ok(h.includes(w), w);
   const r = suggestNames(newItem('રાજગરાનો લોટ'), CAT);
   for (const w of ['rajgira', 'amaranth', 'રાજગરો']) assert.ok(r.includes(w), w);
-  assert.ok(suggestNames(newItem('', 'Oats'), CAT).includes('ઓટ્સ'));
+  assert.ok(suggestNames(newItem('Oats'), CAT).includes('ઓટ્સ'));
+  // only its whole name: "Methi Gota" is not methi, "Sev Mamra" is not mamra
+  assert.ok(!suggestNames(newItem('Methi Gota'), CAT).some((n) => /fenugreek/i.test(n)));
+  assert.ok(!suggestNames(newItem('Sev Mamra'), CAT).includes('Murmura'));
+  const p = suggestNames(newItem('Puffed rice'), CAT);         // English for a known thing: its Gujarati names
+  assert.ok(p.includes('મમરા') && p.every((n) => !n.includes('રિકે')), p.join());
+});
+
+test('a name typed in English letters gets its Gujarati spellings and other endings', () => {
+  const l = suggestNames(newItem('Locho'), CAT);
+  for (const w of ['લોચો', 'લોચા', 'Locha', 'Lochu', 'લુચો']) assert.ok(l.includes(w), w);
+  assert.ok(suggestNames(newItem('locho'), CAT).includes('locha'));    // typed in small letters: small letters
+  const d = suggestNames(newItem('Dhebra'), CAT);              // not a known word: built from its letters
+  for (const w of ['ધેબરા', 'ઢેબરા', 'Dhebro', 'ધેબરો']) assert.ok(d.includes(w), w);
+  const m = suggestNames(newItem('Methi Gota'), CAT);          // every word of a name gets its accents
+  for (const w of ['મેથી ગોતા', 'મેથી ગોટા', 'Methi Goto']) assert.ok(m.includes(w), w);
+});
+
+test('an item with a Gujarati name does not get its English name spelled in Gujarati', () => {
+  const b = CAT.find((c) => c.id === 'besan');                 // "Besan (gram flour)"
+  assert.ok(suggestNames(b, CAT).every((n) => !n.includes('ગ્રમ')));
+  const bag = CAT.find((c) => c.id === 'bag');                 // "Carry bag"
+  assert.ok(suggestNames(bag, CAT).every((n) => !n.includes('બગ')));
 });
 
 test('never a name another item answers to, a number, or a name it already has', () => {
@@ -53,19 +89,34 @@ test('never a name another item answers to, a number, or a name it already has',
   const h = suggestNames({ ...newItem('હળદર'), aliases: ['haldi'] }, CAT);
   assert.ok(!h.includes('haldi'));
   assert.ok(suggestNames(newItem('છાશ'), CAT).every((n) => n !== 'છ'));
-  assert.ok(suggestNames(newItem('હળદર'), CAT).length <= 14);
+  for (const n of ['Locho', 'Dhebra', 'Khaman Dhokla', 'હળદર']) assert.ok(suggestNames(newItem(n), CAT).length <= 20, n);
 });
 
-test('the default items have most of their names already', () => {
-  for (const it of CAT) assert.ok(suggestNames(it, CAT).length <= 6, it.id); // a few accent spellings at most
+test('the default items get only accent spellings, none another item answers to', () => {
+  for (const it of CAT) {
+    const made = suggestNames(it, CAT);
+    assert.ok(made.length <= 8, `${it.id}: ${made.join(', ')}`);
+    const cat = CAT.map((c) => (c.id === it.id ? { ...c, aliases: [...c.aliases, ...made] } : c));
+    for (const n of made) {
+      const m = matchItem(normalize(n).split(' '), cat);
+      assert.equal(m.itemId, it.id, `${it.id}: "${n}" is heard as ${m.itemId}`);
+    }
+  }
 });
 
 test('a new item with generated names is heard by voice, and old items still are', () => {
-  const it = newItem('હળદર', 'Turmeric');
+  const it = newItem('હળદર');
   const cat = withItem(it, suggestNames(it, CAT));
-  for (const said of ['બસો ગ્રામ હળદર', 'બસો ગ્રામ હલદર', 'બસો ગ્રામ haldi']) {
-    assert.equal(parseOrder(said, cat).lines[0].itemId, 'item-new', said);
+  for (const said of ['બસો ગ્રામ હળદર', 'બસો ગ્રામ હલદર', 'બસો ગ્રામ haldi']) assert.equal(heardAs(cat, said), 'item-new', said);
+  assert.equal(heardAs(cat, 'બે કિલો જાર'), 'jowar');
+  assert.equal(heardAs(cat, 'બે કિલો ઘઉં'), 'wheat');
+});
+
+test('"Locho" typed in English letters is heard however he says it', () => {
+  const it = newItem('Locho');
+  const cat = withItem(it, suggestNames(it, CAT));
+  for (const said of ['એક કિલો લોચો', 'એક કિલો લોચા', 'એક કિલો લુચો', 'એક કિલો લોચું', 'એક કિલો locho', 'અડધો કિલો લોછો']) {
+    assert.equal(heardAs(cat, said), 'item-new', said);
   }
-  assert.equal(parseOrder('બે કિલો જાર', cat).lines[0].itemId, 'jowar');
-  assert.equal(parseOrder('બે કિલો ઘઉં', cat).lines[0].itemId, 'wheat');
+  assert.equal(heardAs(cat, 'બે કિલો બાજરી'), 'bajri');
 });
