@@ -19,8 +19,8 @@ const set = (words) => new Set(words.map((w) => w.normalize('NFC').toLowerCase()
 // words that say "this is the customer", not part of the name
 const CUSTOMER_WORDS = set(['ગ્રાહક', 'ઘરાક', 'પાર્ટી', 'નામ', 'નામે', 'customer', 'party', 'naam', 'name', 'grahak', 'gharak']);
 // "on his account": a credit (ઉધાર) bill
-const CREDIT_WORDS = set(['ઉધાર', 'ઉધારે', 'ઉધારી', 'ખાતે', 'ખાતામાં', 'ખાતું', 'ખાતા', 'બાકી', 'udhar', 'udhaar', 'udhari', 'udhare', 'khate', 'khata', 'khatu', 'khatama', 'baki', 'baaki', 'credit']);
-const CASH_WORDS = set(['રોકડા', 'રોકડ', 'રોકડું', 'cash', 'rokda', 'rokad']);
+const CREDIT_WORDS = set(['ઉધાર', 'ક્રેડિટ', 'ક્રેડીટ', 'ઉધારે', 'ઉધારી', 'ખાતે', 'ખાતામાં', 'ખાતું', 'ખાતા', 'બાકી', 'udhar', 'udhaar', 'udhari', 'udhare', 'khate', 'khata', 'khatu', 'khatama', 'baki', 'baaki', 'credit']);
+const CASH_WORDS = set(['રોકડા', 'કેશ', 'રોકડ', 'રોકડું', 'cash', 'rokda', 'rokad']);
 const UPI_WORDS = set(['upi', 'યુપીઆઈ', 'યુપીઆઇ', 'ઓનલાઇન', 'ઓનલાઈન', 'online', 'gpay', 'phonepe', 'paytm', 'ગૂગલ', 'ગુગલ', 'google', 'ફોનપે', 'પેટીએમ']);
 const PAY_TAIL = set(['પે', 'pay']); // "ગૂગલ પે"
 // glue words around a name: "રમેશભાઈ માટે લખો", "for Ramesh"

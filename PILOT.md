@@ -11,7 +11,7 @@ This guide is for you, the person running the field test. The owner never needs 
 - [ ] **Get his real prices.** Ask for today's price of every item he sells, and whether he sells anything not in the list. The app ships with SAMPLE prices, and the setup screen makes him confirm them.
 - [ ] **Deploy once** (section 6) and keep that URL **forever**. The data is stored per web address. A new URL means an empty app, and moving the data across means a backup and restore.
 - [ ] Have his **UPI ID** (for example `name@okaxis`) if he wants the QR code on challans. This is optional.
-- [ ] **Ask him to bring his ઉધાર notebook.** You'll enter his regular customers with what each one owes today (section 2, step 6). Phone numbers are optional but needed for WhatsApp reminders.
+- [ ] **Ask him to bring his ઉધાર notebook.** You'll enter his regular customers with what each one owes today (section 2, step 7). Phone numbers are optional but needed for WhatsApp reminders.
 - [ ] Your own WhatsApp should be ready to receive his backups, problem reports and PIN recovery code.
 - [ ] **Google Drive backup:** do the one-time setup in section 7 and push the client ID *before* the visit. Add his Gmail address as a test user. Without a client ID, the Drive option simply doesn't appear.
 
@@ -19,14 +19,21 @@ This guide is for you, the person running the field test. The owner never needs 
 
 1. On **his** Android phone, open the URL in **Chrome** (not the WhatsApp in-app browser). Choose **⋮ → Install app** (or *Add to Home screen*).
 2. Open the app **from the home-screen icon**. Installed apps get stronger storage protection than a browser tab.
-3. **Setup screen:** enter the shop name and phone, then the UPI ID. Fix every price and switch off items he doesn't sell. Tap **બધું બરાબર, શરૂ કરો**.
-4. Tap the mic once and allow microphone access.
-5. **Bill 5 real orders together**, out loud, with the chakki running. Watch where he hesitates. Don't explain the yellow "check" lines unless he gets stuck: the point is to see whether the screen explains itself.
-6. **Customers:** open the **ગ્રાહક** tab → **નવો ગ્રાહક** and add his regulars from the notebook: name, phone and **જૂનું બાકી** (what they owe today). Ten minutes for the ones who buy on credit is enough; others get added the first time he says their name. Then bill one credit order by voice: items, then "**<name> ખાતે**". Check the challan shows **પાછલું બાકી / કુલ બાકી** and that the customer's page shows the new balance.
-7. **PIN:** go to **Settings → PIN લૉક → PIN રાખો** and let **him** choose and type the 4 digits. The app then shows an 8-digit **recovery code once**. Have him tap **કોડ મોકલો** and send it to you on WhatsApp, and write it in his notebook too. That code is the only way back in if he forgets the PIN.
-8. **Google Drive:** **Settings → Google Drive બેકઅપ → Google એકાઉન્ટ જોડો**, using **his** Google account. The first backup runs straight away. Check the card says "જોડાયેલું: his email".
-9. Also press **બેકઅપ મોકલો** once and send the file to your WhatsApp: a second copy that doesn't depend on Google.
-10. Check **Settings → ડેટા**: the shield line should be green ("the phone won't clear this data on its own"). If it's yellow, make sure the app was opened from the home-screen icon, then check again the next day. Chrome grants this protection to apps that are installed and used.
+3. **Setup screen:** enter the shop name and phone, then the UPI ID. Fix every price and switch off items he doesn't sell. Tap **બધું બરાબર, શરૂ કરો**. Then, in **Settings → Items**, add what he sells that isn't listed (spices he grinds, farali flours) with **+ નવી વસ્તુ**. Press **બીજાં નામ બનાવો** and read the green names with him: tap × on any he'd never say, and type any he would that's missing. Saving without pressing it adds them anyway.
+4. Tap the mic once and allow microphone access. This also starts **hands-free** listening: the mic stays on, the screen stays awake, and next time the app opens it listens without a tap.
+5. **Teach the five words**: they're shown under the mic.
+   - **હેલો** opens a bill. Then he says every item, then **બસ** to finish.
+   - **કસ્ટમર રમેશભાઈ** names the customer, and **પેમેન્ટ ઉધાર / રોકડા / યુપીઆઈ** sets the payment. Both can come before or after **બસ**.
+   - **એડિટ ઘઉં ત્રણ કિલો** fixes a line, **એડિટ ચણા કાઢો** removes one, and **એડિટ છેલ્લું કાઢો** takes off the last thing said.
+   - Saying an item again adds to it ("બે કિલો ઘઉં" … "એક કિલો ઘઉં" = 3 kg). If the app asks **"કેટલો?"** or **"કઈ વસ્તુ?"**, he just answers.
+
+   After **બસ**, the bill saves itself a few seconds later. He'll hear a short chime.
+6. **Bill 5 real orders together** that way, out loud, with the chakki running. Watch where he hesitates and which word he forgets. Don't explain **એડિટ** or the questions unless he gets stuck: the point is to see whether the screen and the tones explain themselves. Try jowar the way he says it (જાર? જુવાર?) and check it lands on the right line.
+7. **Customers:** open the **ગ્રાહક** tab → **નવો ગ્રાહક** and add his regulars from the notebook: name, phone and **જૂનું બાકી** (what they owe today). Ten minutes for the ones who buy on credit is enough; others get added the first time he says their name. Then bill one credit order by voice: "**હેલો** … items … **બસ**, **કસ્ટમર** <name>, **પેમેન્ટ ઉધાર**". Check the challan shows **પાછલું બાકી / કુલ બાકી** and that the customer's page shows the new balance.
+8. **PIN:** go to **Settings → PIN લૉક → PIN રાખો** and let **him** choose and type the 4 digits. The app then shows an 8-digit **recovery code once**. Have him tap **કોડ મોકલો** and send it to you on WhatsApp, and write it in his notebook too. That code is the only way back in if he forgets the PIN.
+9. **Google Drive:** **Settings → Google Drive બેકઅપ → Google એકાઉન્ટ જોડો**, using **his** Google account. The first backup runs straight away. Check the card says "જોડાયેલું: his email".
+10. Also press **બેકઅપ મોકલો** once and send the file to your WhatsApp: a second copy that doesn't depend on Google.
+11. Check **Settings → ડેટા**: the shield line should be green ("the phone won't clear this data on its own"). If it's yellow, make sure the app was opened from the home-screen icon, then check again the next day. Chrome grants this protection to apps that are installed and used.
 
 ## 3. The habits that protect his data
 
@@ -65,7 +72,7 @@ Then open **Report** on his phone (or have him send a screenshot):
 | **Customer dues** (ગ્રાહક tab) | Match his ઉધાર notebook for 2–3 customers you pick | A difference is usually a missed payment (he took cash but didn't tap **જમા લો**) or a wrong opening balance. Fix it from the customer's page |
 | Does he still keep the paper notebook? | Ask him | Ask him what the notebook does that the app doesn't |
 
-**Questions worth asking:** Which part is slower than paper? Did a customer ever question a challan amount? Does he say the customer's name, or pick it by hand? Has he sent a WhatsApp reminder, and did it work? Would he pay for this, and how much? What does he want next? Typical answers: monthly statements per customer, a daily summary on WhatsApp, stock.
+**Questions worth asking:** Does he use hands-free all day, or switch it off? Which command word does he forget or say differently (the problem report shows exactly what Chrome wrote)? Does adding up the same item match how he thinks, or does he ever repeat an item to correct it? Which item names does Chrome get wrong? Did a bill ever save before he finished? Which part is slower than paper? Did a customer ever question a challan amount? Does he say the customer's name, or pick it by hand? Has he sent a WhatsApp reminder, and did it work? Would he pay for this, and how much? What does he want next? Typical answers: monthly statements per customer, a daily summary on WhatsApp, stock.
 
 ## 5. Known risks for this pilot
 
@@ -73,7 +80,12 @@ Then open **Report** on his phone (or have him send a screenshot):
 - **Noise.** The chakki is loud. If accuracy is poor, try a cheap wired earphone mic before blaming the parser.
 - **Speech engine variation.** Chrome may write numbers as digits ("250") or as words ("અઢીસો"). The parser handles both, but watch the problem reports.
 - **"Grams or kilos?"** A bare number from 50 to 99 ("પચાસ ઘઉં"), any grinding (દળામણ) quantity with no unit, or a typed quantity over 50 kg asks him to choose with one tap. If he finds this annoying, note when it happens.
-- **Words the app learns from his corrections** are listed under each item in **Settings → items**. A wrong one can be deleted there, and the toast offers **Undo** right after learning.
+- **Words the app learns from his corrections**, and the names made for new items, are listed under each item in **Settings → items**. A wrong one can be deleted there, and the toast offers **Undo** right after learning.
+- **Hands-free on a real phone** has only been tested with a simulated speech engine.
+  - **Start sound:** some Android phones play a short sound each time the mic restarts, after every sentence. If it bothers him, turning down the phone's media or notification volume may help. Otherwise he can switch hands-free off: **Settings → Voice → હાથ લગાડ્યા વગર બિલ**.
+  - **Battery and mobile data:** listening streams audio to Google. Check the battery and data use after a day, and keep the phone on the charger at the counter. The mic stops by itself after 20 quiet minutes. One tap starts it again.
+  - **Spellings:** if a command never works, send a problem report. It shows how Chrome wrote the word, and that spelling gets added to `js/commands.js`.
+  - **Everyone is heard:** between **હેલો** and **બસ**, a customer reading out an order can add it too. Plain chatter is dropped, and every line stays on screen until the bill saves.
 - **Customer names by voice** are harder for the speech engine than item names. When a name isn't clear, the app asks instead of guessing, and offers close matches. When he picks one, it remembers how Chrome wrote that name. If a name is still asked about every time, open the customer → **ફેરફાર** and add the spelling to **બીજાં નામ**. Two customers with the same first name always ask, so save them with surnames.
 - **Balances are only as right as what's entered.** The old balance comes from his notebook, and a payment counts only when he taps **જમા લો**. Wrong entries can't be deleted, only voided, so the history stays honest. A customer with no bills or payments can be deleted from **ફેરફાર**.
 - A challan is **not a GST invoice**. Check with his accountant before he relies on it for tax.

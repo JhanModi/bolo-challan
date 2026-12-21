@@ -8,13 +8,13 @@
 // plus a hash of every file, so any change to any file ships as an update.
 //
 // Local development (localhost): network first, so edits show up on reload.
-const VERSION = 'bolo-0.4.0-dev';
+const VERSION = 'bolo-0.5.1-dev';
 const FONTS = 'bolo-fonts'; // survives app updates, so Gujarati text stays right offline
 const SHELL = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css', 'vendor/qrcode.js',
   'js/app.js', 'js/parser.js', 'js/catalog.js', 'js/db.js', 'js/i18n.js', 'js/format.js', 'js/icons.js',
   'js/ui.js', 'js/speech.js', 'js/challan.js', 'js/report.js', 'js/demo.js',
-  'js/config.js', 'js/backup.js', 'js/diagnostics.js', 'js/boot.js', 'js/lock.js', 'js/gdrive.js', 'js/customers.js',
+  'js/config.js', 'js/backup.js', 'js/diagnostics.js', 'js/boot.js', 'js/lock.js', 'js/gdrive.js', 'js/customers.js', 'js/commands.js', 'js/cart.js', 'js/names.js', 'js/cues.js',
   'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png',
 ];
 const DEV = ['localhost', '127.0.0.1'].includes(self.location.hostname);

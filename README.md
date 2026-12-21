@@ -1,11 +1,12 @@
 # Bolo Challan (બોલો ચલણ)
 
 Voice billing for a Gujarati flour mill. The owner says
-**"અઢીસો ચણાનો લોટ, બે કિલો ઘઉંનો લોટ"**, checks the two lines on screen and presses **Enter**.
+**"હેલો, અઢીસો ચણાનો લોટ, બે કિલો ઘઉંનો લોટ, બસ"** and the bill is saved, with no tap and no keyboard.
+(Tapping the mic per order and pressing **Enter** still work.)
 The app saves a numbered challan he can send on WhatsApp with a UPI QR code, and adds it to the monthly report.
 He can also say who is buying (**"રમેશભાઈ ખાતે"**): the app keeps each customer's ઉધાર (credit) balance, takes payments and sends WhatsApp reminders.
 
-**Status:** v0.4.0, hardened for a field pilot: customers and credit ledger, data safety, PIN lock, Google Drive backup, first-run setup, in-app help, problem reports and pilot metrics. Not yet tested in the shop or with a real microphone. **Read [PILOT.md](PILOT.md) before handing it over.**
+**Status:** v0.5.1, hardened for a field pilot: hands-free voice commands (items said again add up, nothing left to tap), customers and credit ledger, data safety, PIN lock, Google Drive backup, first-run setup, in-app help, problem reports and pilot metrics. Not yet tested in the shop or with a real microphone. **Read [PILOT.md](PILOT.md) before handing it over.**
 
 ## Run it
 
@@ -19,7 +20,7 @@ Then open http://localhost:5173. The first launch shows the setup screen. To fil
 npm test
 ```
 
-63 tests cover the parser, including every bug found in the pre-pilot review, plus money rounding, the monthly report, backup validation, UPI links, the offline file list, PIN hashing, the Drive upload rules, customer-name matching across Gujarati and English spellings, and customer balances. They need Node 18 or newer. There are no dependencies to install.
+94 tests cover the parser and every name in the catalog, the spoken commands, the cart (an item said again adds to its line), the other-names generator (never a name another item answers to), including every bug found in the pre-pilot review, plus money rounding, the monthly report, backup validation, UPI links, the offline file list, PIN hashing, the Drive upload rules, customer-name matching across Gujarati and English spellings, and customer balances. They need Node 18 or newer. There are no dependencies to install.
 
 ## Deploy for ₹0
 
@@ -51,31 +52,53 @@ Voice needs HTTPS and Chrome. GitHub Pages provides HTTPS. **Keep the URL fixed:
 
 ## How it works
 
-**The loop:** speak (or type, or tap) → lines appear → anything uncertain is highlighted → Enter → challan saved → Enter → next bill.
+**The loop:** speak (or type, or tap) → lines appear, one per item → anything missing is asked out loud → Enter (or **બસ**) → challan saved → next bill.
 
 **Parser rules.** These come from the RAG project: a wrong number on a bill is worse than asking again.
 
 - **Quantities** are parsed by a small grammar, not a model:
   અઢીસો = 250 g, પાવ / પા = 250 g, અડધો = 500 g, પોણો = 750 g, સવા કિલો = 1.25 kg, દોઢ = 1.5, અઢી = 2.5, સાડા ત્રણ = 3.5, પોણા બે = 1.75,
   બસો / દોઢસો / સાડા ત્રણસો, "બે કિલો અઢીસો" = 2.25 kg, Gujarati digits, "250g", Gujlish ("adhiso besan") and Hindi ("dedh kilo").
-  A bare number of 50 or more means grams (અઢીસો); under 50 means kilos (બે). The screen always shows which unit it chose. When it can't be sure, for example "પચાસ ઘઉં" (50 g or 50 kg?), grinding with no unit, or 250 typed with "kg" selected, it asks **"grams or kilos?"** with one tap for each.
+  A bare number of 50 or more means grams (અઢીસો); under 50 means kilos (બે). The screen always shows which unit it chose. "પચાસ ઘઉં" (50 g or 50 kg?) is counted as 50 g and the screen says so: **કિલો** said next makes it 50 kg. Grinding with no unit is kilos, because it comes by the sack.
+  "About" numbers count as the number: પાંચેક કિલો = 5 kg, એકાદ = 1.
   Money works too: "પચાસ રૂપિયાનો ચણાનો લોટ" is ₹50 worth at today's price.
-- **Pairing quantities with items:** he may say the quantity first ("અઢીસો ચણા"), the item first ("ચણા અઢીસો"), mix the two, or start with a stray word ("હવે બે કિલો ઘઉં…"). The parser scores every possible pairing and keeps the one that leaves the least unexplained. "ચણા બે કિલો અઢીસો ઘઉં" becomes besan 2 kg + wheat 250 g, not besan 2.25 kg. If the pairing itself is unclear, every line of that part asks. The same item said twice ("અઢીસો ચણા… ના, પાંચસો ચણા") is flagged as a possible self-correction.
-- **Items** are fuzzy-matched only against his own catalog. The matcher ignores spelling noise from the speech engine, such as long/short vowels, anusvara and "નો/ની" suffixes.
-- **When unsure, it asks** instead of guessing. The cases are: unknown item, missing quantity, grams or kilos, a very large quantity, an unclear pairing, the same item twice, or a line that would come to ₹0. Each one blocks saving until he taps a choice or "Correct".
-- **Speech alternatives:** Chrome returns up to 3 guesses. The parser keeps the one with the most clean lines, then the fewest doubtful ones, and on a tie keeps Chrome's own order. Extra lines from noise never win.
+- **Pairing quantities with items:** he may say the quantity first ("અઢીસો ચણા"), the item first ("ચણા અઢીસો"), mix the two, or start with a stray word ("હવે બે કિલો ઘઉં…"). The parser scores every possible pairing and keeps the one that leaves the least unexplained. "ચણા બે કિલો અઢીસો ઘઉં" becomes besan 2 kg + wheat 250 g, not besan 2.25 kg. The same item said twice, in one sentence or two, adds up.
+- **Items** are fuzzy-matched only against his own catalog. The matcher ignores spelling noise from the speech engine, such as long/short vowels, anusvara and "નો/ની" suffixes. Each item lists the names people actually use: jowar is also **જાર** (most of Saurashtra), જુઆર, જોવાર, જ્વાર, જુવારી, જોંધળા, juar, jowari, jondhla and ज्वार; a carry bag is also ઝભલું or કોથળી; grinding is also દળાઈ or પીસાઈ; and the Hindi names are there for every flour. A test checks that no name is claimed by two items.
+- **Nothing is left for him to tap** (v0.5.1, after the owner asked for fewer buttons). A line goes on the bill only with an item and a quantity:
+  - an item with no quantity ("ઘઉં") asks **"ઘઉંનો લોટ — કેટલો?"** and takes the next thing he says as the quantity;
+  - a quantity with a word it doesn't know ("બે કિલો ટમટમ") asks **"કઈ વસ્તુ?"**; the answer adds the line and teaches the word;
+  - an item it is unsure of goes on as its best guess, with the words it heard shown under the line; **એડિટ જુવાર** moves it;
+  - a large quantity or an unclear pairing is taken as heard.
+  An unanswered question is dropped after 15 seconds and the screen says so.
+- **Speech alternatives:** Chrome returns up to 5 guesses. The parser keeps the one with the most clean lines, then the fewest doubtful ones, and on a tie keeps Chrome's own order. Extra lines from noise never win.
 
-**It learns, carefully.** When he picks the item for a line the parser was unsure about ("જાર" → jowar), those words become an alias and match with no review next time. It learns only from lines that had their own quantity and a clear pairing, never words that already clearly mean another item, and never numbers. The toast offers **Undo**, and every alias can be edited under the item in Settings.
+**It learns, carefully.** When he names the item for words it couldn't place ("બે કિલો ટમટમ" … "બાજરી"), or moves an unsure line with **એડિટ**, those words become an alias and match straight away next time. It learns only from lines that had their own quantity and a clear pairing, never words that already clearly mean another item, and never numbers. The toast offers **Undo**, and every alias can be edited under the item in Settings.
 
-**The eval log is built in.** Every voice or typed line records what the parser guessed and what was finally saved. The report shows the share of lines that were right with no edits, flagged for checking, and corrected, plus the most common corrections. **Report → Eval log** exports it as JSON for an offline eval set.
+**New items name themselves** (`js/names.js`). In Settings → Items, **બીજાં નામ બનાવો** ("Generate other names") fills in the other ways an item gets said; if he saves without pressing it, a new or renamed item gets them anyway. No internet or AI service is used. The names come from three sources:
+- **Known things:** about 35 things a chakki grinds or a flour shop sells, with their Gujarati, Hindi and English names: હળદર → haldi, turmeric, हल्दी; રાજગરો → rajgira, amaranth; સાબુદાણા → sago.
+- **Accents and mishearings, by rule:** aspirated letters heard plain (ઘ/ગ, ભ/બ…), ણ/ન, ળ/લ, શ/સ, a dropped વ (જુવાર/જુઆર), ુ/ો in the first syllable, masculine and plural endings (બાજરો/બાજરા), મકાઈ/મકાય, Kathiyawadi છ→સ and Surti સ→હ.
+- **The word in English letters as people type it** ("હળદર" → haldar, "મરચું" → marchun). An item named only in English also gets the Gujarati letters Chrome writes for it ("Oats" → ઓટ્સ).
+
+A name is left out when the matcher already hears it, when it is a number or unit word ("છ" is six), or when it even sounds like another item, so a new item can't take words from the old ones. New names show in green with an × to remove; at most 14 are added.
+
+**The eval log is built in.** Every voice or typed utterance records what the parser guessed and what was finally saved (an item said twice is two entries). The report shows the share of lines that were right with no edits, flagged for checking, and corrected, plus the most common corrections. **Report → Eval log** exports it as JSON for an offline eval set.
 
 **Bookkeeping rules:**
 - Each challan line stores the price at the time of sale, so changing a price never rewrites old bills.
 - Challan numbers come from a counter inside the save transaction and are never reused. Saving uses `add`, so a bill can never overwrite another.
-- Amounts are computed in whole paise and rounded half up (0.7 kg × ₹45 = ₹31.50 → ₹32). The same item on two cart lines is rounded cumulatively, so the lines always add up to the total, and the total always equals the saved challan.
+- Amounts are computed in whole paise and rounded half up (0.7 kg × ₹45 = ₹31.50 → ₹32). The cart total always equals the saved challan.
 - Enter pressed twice, or a double tap, saves one challan.
 - **Void** keeps the record and leaves it out of reports.
-- The same item on two lines becomes one line on the challan.
+- An item said again adds to its line (`js/cart.js`), so the cart has one line per item, like the challan.
+
+**Hands-free billing (v0.5):** the owner asked to use the app by speaking only.
+- **Commands** (`js/commands.js`): **હેલો** opens a bill, then every item, then **બસ** ("that's all"). **કસ્ટમર …** names the customer, **પેમેન્ટ …** sets રોકડા / યુપીઆઈ / ઉધાર, **એડિટ ઘઉં ત્રણ કિલો** changes a line already on the bill (**એડિટ ચણા કાઢો** removes it, **એડિટ છેલ્લું કાઢો** takes off the last thing said, so "+1 કિલો" comes off and the rest of the line stays), **કેન્સલ** drops the bill with Undo. They can come one per breath or all in one ("હેલો બે કિલો ઘઉં કસ્ટમર રમેશભાઈ પેમેન્ટ ઉધાર બસ"), and a command word alone ("કસ્ટમર" … pause … "રમેશભાઈ") takes the next utterance. With the speech language set to Gujarati, Chrome writes these English words in Gujarati letters ("કસ્ટમર", "પેમેન્ટ"), and both spellings are listed. "બસ ગ્રામ" is read as બસો (200 g), not as "that's all".
+- **Listening:** one tap on the mic starts it. After that it starts by itself whenever the bill screen opens, because microphone permission is already granted. The recogniser runs one utterance at a time and restarts after each one; this behaves the same on Android and desktop, unlike Chrome's continuous mode. The screen is kept awake (Wake Lock), the mic stops after 20 quiet minutes, and a PIN lock pauses it.
+- **Shop noise:** between bills only command words count, because the phone hears everyone. A line with neither a sure item nor a real quantity ("કેમ છો", "પાંચ વાગે આવજે") is dropped, a name without "કસ્ટમર" is used only when it surely matches a saved customer, and a bill nobody speaks to for 3 minutes stops taking talk as items.
+- **Saving:** after **બસ** the bill saves itself 5 seconds later, or 2 seconds if a payment was said, so **કસ્ટમર** and **પેમેન્ટ** can still follow, which is the order the owner speaks in. Speech pauses the countdown and each command restarts it. **બસ** again, or **હમણાં સેવ**, saves at once, and **રાહ જુઓ** holds it. Credit with no customer stops it and says **કસ્ટમર …**, and a question still waiting ("કેટલો?") holds it until answered or dropped. A new-customer question takes **હા / ના** or one of the names offered.
+- **Edit** first matches only the items already on the bill, so "ઘઉં" can only mean the wheat line, unless the words clearly name another item. An item that isn't on the bill moves the newest line the app was unsure of (and learns those words), or is added as a new line.
+- **Feedback without looking:** short tones (`js/cues.js`) for bill opened, line added, needs you, saved and removed. They are tones, not speech, so the mic never transcribes them. The screen shows what to say next and the five commands.
+- Settings → Voice → **હાથ લગાડ્યા વગર બિલ** switches back to one tap per order. Typed text uses the same commands, and there **બસ** saves at once.
 
 **Customers and ઉધાર (v0.4):**
 - **Saying the customer.** After the items he says the name on the same mic: "રમેશભાઈ" alone, with a payment word ("રમેશભાઈ ખાતે", "ઉધાર કિરણબેન", "રોકડા"), or in the same sentence as the order ("બે કિલો ઘઉં રમેશભાઈ ખાતે"). A payment word with no name sets the payment and asks for the name. The cart also has its own small mic and a searchable picker.
@@ -108,6 +131,10 @@ js/parser.js          quantity grammar + catalog matching   <- the core
 js/catalog.js         default items, aliases, SAMPLE prices
 js/app.js             billing, history, customers, report and settings screens
 js/customers.js       customer-name matching, dues, payments, customer analytics
+js/cart.js            the bill being made: one line per item, each utterance kept for the eval log
+js/names.js           "other names" for new items: known names, accent spellings, English letters
+js/commands.js        spoken commands: Hello / Customer / Payment / Edit / bas / Cancel
+js/cues.js            short tones for hands-free billing
 js/speech.js          Web Speech API wrapper
 js/challan.js         receipt, PNG image, WhatsApp text, UPI QR, print
 js/report.js          monthly numbers + charts + CSV + pilot metrics
@@ -123,17 +150,24 @@ js/i18n.js            Gujarati / English strings
 sw.js, manifest.webmanifest, icons/   PWA
 scripts/build.mjs     build to dist/ with a content-hashed service worker
 .github/workflows/pages.yml   test + build + deploy to GitHub Pages
-tests/                parser, app and customer tests (63)
+tests/                parser, cart, names, app, customer and command tests (94)
 PILOT.md              field-test guide
 ```
 
 ## Known limits (test these at the shop first)
 
 - **Voice has not been tested in the shop.** Record 30–50 real orders with the chakki running and measure item and quantity accuracy before trusting it. A headset or push-to-talk may be needed.
+- **Hands-free has only been tested with a simulated speech engine.** On his phone, check:
+  - whether Android plays a start sound each time the mic restarts;
+  - how much battery and mobile data an hour of listening uses;
+  - how Chrome spells "Customer", "Payment" and "Edit" in Gujarati. Add any new spelling to `js/commands.js`.
+- Between "હેલો" and "બસ", a customer saying an order out loud can add it to the bill too. Talk with no item or no real quantity is dropped, but "બે કિલો ઘઉં આપજો" is an order whoever says it.
 - The Web Speech API only works in Chrome, needs internet, and is a black box Google can change. Typing and tapping are the fallback.
 - **Data lives on one phone.** The backup reminder helps, but nothing is automatic. Syncing to a Google Sheet in his own account through Apps Script is the planned next step.
 - The speech language options are Gujarati and English (India). The parser has no Devanagari number or item words yet, so Hindi is hidden.
-- The "50 or more = grams" rule is a guess about how he speaks. Check it against his notebook, and watch how often "grams or kilos?" appears.
+- The "50 or more = grams" rule is a guess about how he speaks. Check it against his notebook, and watch how often he has to say **કિલો** after a bare number.
+- **Doubtful lines are no longer held for a check** (v0.5.1). An unsure item match goes on the bill as the best guess, so a wrong item is now possible where v0.5.0 would have asked. Watch the eval log's "corrected" share in the first week, and how often he says **એડિટ**.
+- "જાર" (jowar) sounds like "ચાર" (four). When Chrome writes "એક કિલો ચાર", the line can't be placed and the app asks which item. Up to 5 speech guesses help here.
 - A challan is not a GST invoice. Check with his accountant before printing tax details.
 - Prices in `catalog.js` are samples.
 

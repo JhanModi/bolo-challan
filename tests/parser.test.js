@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseOrder, tokenize, parseQuantity, pickBestParse, normalize } from '../js/parser.js';
+import { parseOrder, tokenize, parseQuantity, pickBestParse, normalize, matchItem } from '../js/parser.js';
 import { DEFAULT_CATALOG as CAT } from '../js/catalog.js';
 
 const lines = (text) => parseOrder(text, CAT).lines.map((l) => ({ item: l.itemId, qty: l.qty, review: l.needsReview }));
@@ -187,9 +187,10 @@ test('the same item twice is flagged (often a self-correction)', () => {
   assert.ok(ls.every(([id, , f]) => id === 'besan' && f.includes('dup')));
 });
 
-test('bare 50-99 asks grams or kilos; services never silently become grams', () => {
+test('bare 50-99 is flagged grams-or-kilos; services are never grams', () => {
   assert.ok(brief('પચાસ ઘઉં')[0][2].includes('unit'));
-  assert.ok(brief('પચાસ દળામણ')[0][2].includes('unit'));
+  assert.deepEqual(brief('પચાસ દળામણ'), [['grinding', 50, '']]);       // grinding comes by the sack
+  assert.deepEqual(brief('સો દળામણ'), [['grinding', 100, '']]);
   assert.deepEqual(brief('અઢીસો ચણા'), [['besan', 0.25, '']]);           // "-સો" words are clearly grams
   assert.deepEqual(brief('સાઠ કિલો દળામણ'), [['grinding', 60, '']]);    // a sack of grinding is not "too big"
   assert.ok(brief('સાઠ કિલો ઘઉં')[0][2].includes('big'));
@@ -221,4 +222,39 @@ test('choosing between speech guesses prefers clean lines, not more lines', () =
   assert.deepEqual(best(['સવાર કિલો મકાઇ', 'સવા કિલો મકાઇ']), [['makai', 1.25]]);
   assert.deepEqual(best(['બે કિલો ઘઉંનો લોટ પાંચ', 'બે કિલો ઘઉંનો લોટ']), [['wheat', 2]]);
   assert.deepEqual(best(['ભજન', 'બે કિલો ઘઉં ભજન']), [['wheat', 2]]); // understood nothing = worst
+});
+
+// ------------------------------------------------------------ vocabulary
+
+test('jowar by every name: જાર, જુઆર, જોવાર, Hindi and English spellings', () => {
+  for (const w of ['જુવાર', 'જાર', 'જવાર', 'જુઆર', 'જોવાર', 'જ્વાર', 'જુવારી', 'જોંધળા', 'jowar', 'juar', 'juwar', 'jaar', 'jowari', 'jondhla', 'ज्वार', 'sorghum']) {
+    assert.deepEqual(brief(`બે કિલો ${w}`), [['jowar', 2, '']], w);
+  }
+  assert.deepEqual(brief('બે કિલો જારનો લોટ'), [['jowar', 2, '']]);
+  assert.deepEqual(brief('જુવારનો લોટ દોઢ કિલો'), [['jowar', 1.5, '']]);
+  // near-misses the speech engine writes still find it
+  for (const w of ['જુવારો', 'જુવર', 'jhuar', 'joar']) assert.equal(parseOrder(`બે કિલો ${w}`, CAT).lines[0].itemId, 'jowar', w);
+});
+
+test('village and Hindi names for the other items', () => {
+  const cases = [['ગઉં', 'wheat'], ['ગહું', 'wheat'], ['રોટલી', 'wheat'], ['ભજીયા', 'besan'], ['બાજર', 'bajri'], ['મક્કા', 'makai'], ['ચાવલ', 'rice'],
+    ['મૈદા', 'maida'], ['ઝભલું', 'bag'], ['કોથળી', 'bag'], ['દળાઈ', 'grinding']];
+  for (const [w, id] of cases) assert.equal(parseOrder(`બે ${w}`, CAT).lines[0].itemId, id, w);
+});
+
+test('every name in the catalog finds its own item, and only that one', () => {
+  for (const it of CAT) {
+    for (const a of [it.gu, it.en, ...it.aliases]) {
+      const m = matchItem(normalize(a).split(' '), CAT);
+      assert.equal(m.itemId, it.id, `${a} -> ${m.itemId}`);
+      assert.ok(m.confident, `${a} is not a sure match`);
+    }
+  }
+});
+
+test('"about" numbers: પાંચેક કિલો is five kilos', () => {
+  assert.deepEqual(brief('પાંચેક કિલો ઘઉં'), [['wheat', 5, '']]);
+  assert.deepEqual(brief('દસેક કિલો બાજરી'), [['bajri', 10, '']]);
+  assert.deepEqual(brief('એકાદ કિલો ચણા'), [['besan', 1, '']]);
+  assert.deepEqual(brief('અર્ધો કિલો મેંદો'), [['maida', 0.5, '']]);
 });

@@ -7,23 +7,25 @@ const Recognition = typeof window !== 'undefined' && (window.SpeechRecognition |
 export const speechSupported = () => !!Recognition;
 
 /**
- * Tap-to-talk recogniser. One utterance per tap; Chrome stops by itself when
- * he pauses. Several alternatives come back so the parser can pick the one
- * that fits the catalog best.
+ * One utterance per start(); Chrome stops by itself when he pauses. Hands-free
+ * mode simply starts it again after each utterance (app.js), which behaves the
+ * same on Android and desktop, unlike continuous mode. Several alternatives
+ * come back so the parser can pick the one that fits the catalog best.
  */
 export function createRecognizer({ lang = 'gu-IN', onStart, onInterim, onFinal, onError, onEnd }) {
   if (!Recognition) return null;
   let rec = null;
   let finals = [];
   let active = false;
+  let starting = false; // start() called, onstart not fired yet: never build a second one
 
   function build() {
     const r = new Recognition();
     r.lang = lang;
     r.interimResults = true;
-    r.maxAlternatives = 3;
+    r.maxAlternatives = 5; // more guesses, more chances one of them has the right item (pickBestParse picks)
     r.continuous = false;
-    r.onstart = () => { active = true; onStart?.(); };
+    r.onstart = () => { active = true; starting = false; onStart?.(); };
     r.onresult = (e) => {
       let interim = '';
       for (let i = e.resultIndex; i < e.results.length; i++) {
@@ -37,6 +39,7 @@ export function createRecognizer({ lang = 'gu-IN', onStart, onInterim, onFinal, 
     r.onerror = (e) => onError?.(e.error);
     r.onend = () => {
       active = false;
+      starting = false;
       const parts = finals.filter(Boolean);
       if (parts.length) {
         // alternative k = k-th guess of every segment (falling back to the best)
@@ -52,11 +55,14 @@ export function createRecognizer({ lang = 'gu-IN', onStart, onInterim, onFinal, 
 
   return {
     get active() { return active; },
+    get busy() { return active || starting; },
     setLang(l) { lang = l; },
     start() {
+      if (active || starting) return;
       finals = [];
       rec = build();
-      try { rec.start(); } catch { /* already started */ }
+      starting = true;
+      try { rec.start(); } catch { starting = false; }
     },
     stop() { rec?.stop(); },
     abort() { rec?.abort(); },

@@ -84,8 +84,17 @@ add(NUM, 1000, ['હજાર', 'hajar', 'hazar', 'thousand']);
 add(NUM, 1.5, ['દોઢ', 'dodh', 'dedh', 'derh']);
 add(NUM, 2.5, ['અઢી', 'adhi', 'adhai', 'dhai', 'dhaai']);
 add(NUM, 0.25, ['પા', 'પાવ', 'pa', 'paa', 'pav', 'paav', 'pao', 'quarter']);
-add(NUM, 0.5, ['અડધો', 'અડધું', 'અડધા', 'અડધી', 'અર્ધો', 'અરધો', 'adadho', 'adadhu', 'adadha',
-  'adho', 'adhu', 'aadha', 'aadhi', 'aadho', 'adha', 'half']);
+add(NUM, 0.5, ['અડધો', 'અડધું', 'અડધા', 'અડધી', 'અર્ધો', 'અર્ધું', 'અર્ધા', 'અર્ધી', 'અરધો', 'આધો', 'આધા', 'adadho', 'adadhu', 'adadha',
+  'adho', 'adhu', 'aadha', 'aadhi', 'aadho', 'adha', 'half', 'आधा', 'आधी']);
+// "about": પાંચેક કિલો = about five kilos, which on a bill is five
+add(NUM, 1, ['એકાદ', 'ekad']);
+add(NUM, 3, ['ત્રણેક']);
+add(NUM, 4, ['ચારેક']);
+add(NUM, 5, ['પાંચેક', 'panchek']);
+add(NUM, 10, ['દસેક', 'દશેક', 'dasek']);
+add(NUM, 15, ['પંદરેક']);
+add(NUM, 20, ['વીસેક']);
+add(NUM, 25, ['પચીસેક']);
 
 // "X-hundred" compounds, spoken as one word
 for (const [base, words] of [
@@ -337,9 +346,10 @@ export function resolveQuantity(parsed, unit, price, service = false) {
     else if (parsed.unit === 'pc') { qty = parsed.value; flags.push('unit'); }
     else {
       assumedUnit = true;
-      qty = parsed.value >= 50 ? parsed.value / 1000 : parsed.value;
-      // "પચાસ ઘઉં": 50 g or 50 kg? "પચાસ દળામણ": grinding is often by the sack. Ask.
-      if (service || (parsed.bare && parsed.value >= 50 && parsed.value < 100)) flags.push('unit');
+      // grinding comes by the sack: "પચાસ દળામણ" is 50 kg, never 50 g
+      qty = parsed.value >= 50 && !service ? parsed.value / 1000 : parsed.value;
+      // "પચાસ ઘઉં": 50 g or 50 kg? The app counts grams and says "કિલો" fixes it.
+      if (!service && parsed.bare && parsed.value >= 50 && parsed.value < 100) flags.push('unit');
     }
     if (qty > (service ? 500 : 50)) flags.push('big'); // grinding comes by the sack
   }
@@ -380,12 +390,15 @@ function identifying(words) {
   return kept.length ? kept : ws; // "atta" alone still means wheat atta
 }
 
+/** What the matcher compares for one item name: two names with the same key match the same. */
+export const nameKey = (name) => skeleton(identifying(normalize(name).split(' ')).map(stripSuffix).join(' '));
+
 const aliasCache = new WeakMap();
 function aliasesOf(item) {
   let list = aliasCache.get(item);
   if (!list) {
     const names = [item.gu, item.en, ...(item.aliases || [])].filter(Boolean);
-    list = [...new Set(names.map((n) => skeleton(identifying(normalize(n).split(' ')).map(stripSuffix).join(' '))))];
+    list = [...new Set(names.map(nameKey))];
     aliasCache.set(item, list);
   }
   return list;

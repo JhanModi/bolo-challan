@@ -111,7 +111,9 @@ export function confirmDialog(message, { ok = t('ok_correct'), danger = false } 
         </div>`,
       onClose: () => { if (!answered) resolve(false); },
     });
-    s.el.querySelector('[data-ok]').addEventListener('click', () => { answered = true; resolve(true); s.close('ok'); });
+    const okBtn = s.el.querySelector('[data-ok]'); // not "ok": that is the button's label, used above
+    okBtn.addEventListener('click', () => { answered = true; resolve(true); s.close('ok'); });
+    s.voice = { yes: () => okBtn.click(), no: () => s.close('dismiss') }; // hands-free: "હા" / "ના"
   });
 }
 
