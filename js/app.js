@@ -11,7 +11,7 @@ import { receiptHTML, shareChallan, challanImage, printChallan, validUpi } from 
 import { computeReport, reportHTML, mountDailyChart, monthCSV } from './report.js';
 import { makeDemo } from './demo.js';
 import { APP_VERSION, BUILD, BACKUP_REMIND_DAYS, DEMO_NO_BASE, MAX_BILL_MS, LOCK_AFTER_MS, DRIVE_REMIND_HOURS } from './config.js';
-import { showLock, isLocked, pinIsOn, pinSettings, NO_PIN, newRecoveryCode, formatRecovery, checkSecret, keypadHTML, bindKeypad } from './lock.js';
+import { showLock, isLocked, pinIsOn, pinSettings, NO_PIN, newRecoveryCode, formatRecovery, checkSecret, verifyPin, keypadHTML, bindKeypad } from './lock.js';
 import * as drive from './gdrive.js';
 import { buildBackup, parseBackupText, shareTextFile } from './backup.js';
 import { installErrorHandlers, logError, buildDiagnostics } from './diagnostics.js';
@@ -32,6 +32,7 @@ const DEFAULT_SETTINGS = {
 const VIEWS = ['bill', 'history', 'customers', 'report', 'settings'];
 const CART_KEY = 'bolo-cart-v1';
 const HEARD_KEY = 'bolo-heard-v1'; // the last 60 things the mic heard, for problem reports
+let erasing = false; // "Delete all data" has started: write nothing back before the reload
 const EXAMPLES = [
   'અઢીસો ચણાનો લોટ બે કિલો ઘઉંનો લોટ',
   'પાંચ કિલો બાજરી અને અડધો કિલો રવો',
@@ -111,7 +112,7 @@ function loadCart() {
   } catch { /* fresh cart */ }
   return emptyCart();
 }
-const saveCart = () => { try { localStorage.setItem(CART_KEY, JSON.stringify(state.cart)); } catch { /* full: cart is not critical */ } };
+const saveCart = () => { if (erasing) return; try { localStorage.setItem(CART_KEY, JSON.stringify(state.cart)); } catch { /* full: cart is not critical */ } };
 
 // ================================================================ boot
 
@@ -140,6 +141,7 @@ async function init() {
     watchUpdates();
   }
   watchCharger();
+  sayDeleted();
   state.persisted = await ensurePersistent();
 }
 
@@ -324,8 +326,9 @@ async function ensurePersistent() {
   } catch { return null; }
 }
 
-const persistSettings = () => db.setMeta('settings', state.settings).catch((e) => logError('db', e?.message, e?.stack));
-const persistCatalog = () => db.setMeta('catalog', state.catalog).catch((e) => logError('db', e?.message, e?.stack));
+// (once "Delete all data" has started, nothing is written back before the reload)
+const persistSettings = () => (erasing ? Promise.resolve() : db.setMeta('settings', state.settings).catch((e) => logError('db', e?.message, e?.stack)));
+const persistCatalog = () => (erasing ? Promise.resolve() : db.setMeta('catalog', state.catalog).catch((e) => logError('db', e?.message, e?.stack)));
 
 function renderFatal() {
   $('#app').innerHTML = `<div class="fatal">${LOGO}<h1>${esc(t('fatal_title'))}</h1><p>${esc(t('fatal_body'))}</p><button class="btn btn-primary btn-lg" id="fatal-reload">${icon('enter', 18)} ${esc(t('reload'))}</button></div>`;
@@ -1854,6 +1857,8 @@ function renderSettings() {
           <button class="btn btn-primary" data-action="backup">${icon('upload', 18)} ${esc(t('backup_send'))}</button>
           <label class="btn btn-ghost">${icon('download', 18)} ${esc(t('restore'))}<input type="file" accept=".txt,.json,text/plain,application/json" id="restore-file" hidden /></label>
         </div>
+        <div class="sub-block"><button class="btn btn-danger-ghost" data-action="delete-all">${icon('trash', 18)} ${esc(t('delete_all'))}</button>
+          <p class="muted small">${esc(t(googleOn() ? 'delete_all_hint_google' : 'delete_all_hint'))} ${esc(t(pinIsOn(s) ? 'delete_asks_pin' : 'delete_asks_sure'))}</p></div>
       </section>
 
       <section class="card">
@@ -2760,6 +2765,119 @@ async function resetAll() {
   await load();
 }
 
+// ---------------------------------------------------------------- delete all data
+//
+// Settings → Data → "Delete all data": everything on this phone, and every backup in
+// his Google Drive when it is linked. It asks for the PIN (with the lock screen's
+// tries and wait), or with no PIN set, a second "are you sure". Google goes first and
+// the phone after, so if Google fails the phone still has everything and he can try
+// again (or delete from the phone only, knowing the Google backups stay).
+
+const DELETED_FLAG = 'bolo-just-deleted'; // sessionStorage: what to say after the reload
+
+function openDeleteAll() {
+  const email = googleOn() ? state.settings.driveEmail : null;
+  let pad = null;
+  let working = false;
+  const s = openSheet({ title: t('delete_all'), className: 'sheet-pin sheet-delete', body: '<div class="del-step"></div>', onClose: () => pad?.destroy() });
+  const step = s.el.querySelector('.del-step');
+  const view = (html) => { pad?.destroy(); pad = null; step.innerHTML = html; };
+
+  const warnView = () => {
+    const customers = state.customers.filter((c) => !c.demo).length;
+    view(`
+      <ul class="del-list">
+        <li>${icon('database', 18)}<span>${esc(t(pinIsOn(state.settings) ? 'delete_all_phone_pin' : 'delete_all_phone', { n: realChallans().length, c: customers }))}</span></li>
+        ${email ? `<li>${icon('cloud', 18)}<span>${esc(t('delete_all_google', { email }))}</span></li>` : ''}
+      </ul>
+      <div class="note note-warn">${icon('alert', 16)} ${esc(t('delete_all_warn'))}</div>
+      <div class="row-actions">
+        <button type="button" class="btn btn-ghost" data-copy>${icon('download', 18)} ${esc(t('delete_copy_first'))}</button>
+        <button type="button" class="btn btn-danger" data-go>${icon('trash', 18)} ${esc(t('delete_go'))}</button>
+      </div>`);
+    step.querySelector('[data-copy]').addEventListener('click', () => downloadSafetyCopy());
+    step.querySelector('[data-go]').addEventListener('click', async () => {
+      if (pinIsOn(state.settings)) pinView();
+      else if (await confirmDialog(t('delete_confirm_nopin'), { ok: t('delete_go'), danger: true })) checked();
+    });
+  };
+
+  const pinView = () => {
+    view(`<p class="pin-step">${esc(t('delete_pin'))}</p><div class="pin-pad">${keypadHTML()}</div>`);
+    pad = bindKeypad(step.querySelector('.pin-pad'), {
+      onComplete: async (v) => {
+        const wrong = await verifyPin(v, state.settings);
+        if (wrong) { pad.reset(wrong, true); return undefined; }
+        checked();
+        return true;
+      },
+    });
+  };
+
+  const checked = () => (email ? (drive.hasToken() ? deleteGoogle() : googleView()) : finish(0));
+
+  // Google needs a tap of its own: its sign-in window opens only from one
+  const googleView = (failed = false) => {
+    view(`
+      <p>${esc(t(failed ? 'delete_google_failed' : 'delete_google_step', { email }))}</p>
+      <div class="row-actions">
+        ${failed ? `<button type="button" class="btn btn-ghost" data-local>${esc(t('delete_phone_only'))}</button>` : '<span></span>'}
+        <button type="button" class="btn btn-danger" data-google>${icon('cloud', 18)} ${esc(t(failed ? 'try_again' : 'delete_google_btn'))}</button>
+      </div>`);
+    step.querySelector('[data-google]').addEventListener('click', deleteGoogle);
+    step.querySelector('[data-local]')?.addEventListener('click', () => finish(null));
+  };
+
+  const busyView = () => view(`<p class="del-busy">${icon('trash', 18)} ${esc(t('delete_working'))}</p>`);
+
+  async function deleteGoogle() {
+    if (working) return;
+    working = true;
+    try {
+      await holdRestart(() => drive.signIn(email)); // first thing in the tap, for the popup
+      busyView();
+      const n = await drive.deleteAllFiles();
+      drive.signOut(); // and take back the app's access to his Drive
+      await finish(n);
+    } catch (err) {
+      working = false;
+      const m = err?.message || '';
+      if (m === 'popup_closed' || m === 'access_denied') { toast(t('drive_cancelled')); googleView(); return; }
+      logError('drive-delete', m, err?.stack);
+      googleView(true);
+    }
+  }
+
+  /** n: backups deleted from Google, 0 when it isn't linked, null when he kept them. */
+  async function finish(n) {
+    working = true;
+    busyView();
+    await eraseDevice();
+    try { sessionStorage.setItem(DELETED_FLAG, n === null ? 'phone' : String(n)); } catch { /* no message, still deleted */ }
+    location.reload(); // start again as a new install: the setup screen
+  }
+
+  warnView();
+}
+
+/** Everything this app keeps on the phone: its database and its own saved keys. */
+async function eraseDevice() {
+  erasing = true;
+  if (hf.on) stopListening('off');
+  clearTimeout(syncTimer);
+  await db.clearStores(['challans', 'events', 'meta', 'customers', 'payments']);
+  // only this app's keys: other pages on the same site (github.io) keep theirs
+  for (const k of Object.keys(localStorage)) if (k.startsWith('bolo-')) localStorage.removeItem(k);
+}
+
+function sayDeleted() {
+  let what = null;
+  try { what = sessionStorage.getItem(DELETED_FLAG); sessionStorage.removeItem(DELETED_FLAG); } catch { /* nothing to say */ }
+  if (what === null) return;
+  // with a button, so it stays up long enough to read
+  toast(what === 'phone' ? t('deleted_phone_only') : Number(what) ? t('deleted_all_google', { n: what }) : t('deleted_all'), 'ok', { label: t('close'), onClick: () => {} });
+}
+
 let versionTaps = [];
 function versionTap() {
   const tnow = Date.now();
@@ -2817,6 +2935,7 @@ const ACTIONS = {
   'pin-change': () => openPinSheet('change'),
   'pin-remove': () => openPinSheet('remove'),
   'lock-now': () => lockApp(),
+  'delete-all': () => openDeleteAll(),
   'drive-connect': () => driveConnect(),
   'drive-backup': () => driveBackup(),
   'drive-restore': () => driveRestore(),

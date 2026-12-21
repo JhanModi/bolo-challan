@@ -6,7 +6,7 @@ Voice billing for a Gujarati flour mill. The owner says
 The app saves a numbered challan he can send on WhatsApp with a UPI QR code, and adds it to the monthly report.
 He can also say who is buying (**"રમેશભાઈ ખાતે"**): the app keeps each customer's ઉધાર (credit) balance, takes payments and sends WhatsApp reminders.
 
-**Status:** v0.5.2, hardened for a field pilot: hands-free voice commands (items said again add up, nothing left to tap), items named once with their other names generated, customers and credit ledger, data safety, PIN lock, Google Drive backup, first-run setup, in-app help, problem reports and pilot metrics. Not yet tested in the shop or with a real microphone. **Read [PILOT.md](PILOT.md) before handing it over.**
+**Status:** v0.5.3, hardened for a field pilot: hands-free voice commands (items said again add up, nothing left to tap), items named once with their other names generated, customers and credit ledger, data safety, PIN lock, Google Drive backup, delete all data, first-run setup, in-app help, problem reports and pilot metrics. Not yet tested in the shop or with a real microphone. **Read [PILOT.md](PILOT.md) before handing it over.**
 
 ## Run it
 
@@ -111,6 +111,12 @@ A name is left out when the matcher already hears it (spellings that differ only
 **Access and Google backup (v0.3):**
 - **PIN lock:** a 4-digit PIN, asked when the app opens and after 5 minutes without use. It is stored only as a salted PBKDF2 hash, and after 5 wrong tries each further try waits 30 seconds. An 8-digit recovery code, shown once, resets it. Recovery is by code and not by Google on purpose: Chrome on his phone is already signed in to his Google account, so a Google reset would let anyone holding the phone through.
 - **Google Drive backup** (`js/gdrive.js`, no server): sign-in uses Google Identity Services' token flow, and backups go to the Drive **appDataFolder**, a hidden folder in *his* Drive that only this app can read. Each day has one gzipped file, and the newest 30 are kept. A phone with fewer bills than Drive never uploads over it and offers a restore instead, which also makes a new phone's first sign-in a one-tap recovery. Backups run from a tap (one a day, prompted by a banner) and quietly after each bill while Google's one-hour token lasts. Setup (a free OAuth client ID) is in [PILOT.md](PILOT.md) section 7. With no client ID, the feature is hidden.
+- **Delete all data** (Settings → Data): erases everything on the phone and, when Google is linked, every file in the app's Drive folder.
+  - **Check first:** it asks for the PIN, with the lock screen's 5 tries and 30-second wait, or a second "are you sure" when no PIN is set. **Download a copy first** is offered beside it.
+  - **Google before the phone:** Google gets its own tap, because its sign-in window opens only from one. All the files are deleted and the app's access to his Drive is revoked. Only then is the phone erased.
+  - **If Google fails** (no internet, an error), the phone keeps everything and he can try again, or choose **Delete from this phone only**, which says the Google backups stay.
+  - **On the phone:** all five database tables are cleared, and only the `bolo-` keys are removed from local storage, so other pages on the same github.io site keep theirs. The app then reloads to the setup screen and says what was deleted.
+  - **Files outside the app,** downloaded or shared on WhatsApp, are not touched, and the sheet says so.
 - His data was never on the website: the public URL only delivers the app. Anyone else who opens it gets an empty app.
 
 **Production safeguards (v0.2):**

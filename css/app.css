@@ -719,6 +719,14 @@ body[data-locked="1"] #app, body[data-locked="1"] #sheet-root { visibility: hidd
 @keyframes shake { 20%, 60% { transform: translateX(-9px); } 40%, 80% { transform: translateX(9px); } }
 .sheet-pin .pin-step { text-align: center; font-size: 17px; font-weight: 700; margin-bottom: 14px; }
 .sheet-pin .pin-pad { padding-bottom: 8px; }
+/* Delete all data */
+.del-list { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 10px; }
+.del-list li { display: flex; gap: 10px; align-items: flex-start; font-size: 15.5px; line-height: 1.45; }
+.del-list li svg { flex: none; margin-top: 2px; color: var(--danger); }
+.sheet-delete .note { align-items: flex-start; margin-bottom: 16px; }
+.sheet-delete .note svg { flex: none; margin-top: 2px; }
+.sheet-delete .del-step > p:not(.pin-step) { font-size: 15.5px; line-height: 1.5; margin: 0 0 16px; }
+.del-busy { display: flex; gap: 10px; align-items: center; justify-content: center; padding: 24px 0; font-weight: 650; color: var(--ink-2); }
 .recovery-code {
   margin: 14px 0 18px; padding: 16px; border-radius: var(--radius); text-align: center;
   font-size: 32px; font-weight: 780; letter-spacing: .12em; font-variant-numeric: tabular-nums;

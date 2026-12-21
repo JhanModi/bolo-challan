@@ -1,6 +1,6 @@
 // Release settings. Bump APP_VERSION for every build you send to the shop;
 // `npm run build` copies it into the service worker so phones pick up the update.
-export const APP_VERSION = '0.5.2';
+export const APP_VERSION = '0.5.3';
 
 // Which exact build is running: `npm run build` stamps the content hash here (the
 // same one as in the service worker). Shown at the bottom of Settings, so two

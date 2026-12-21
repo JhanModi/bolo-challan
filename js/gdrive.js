@@ -163,6 +163,27 @@ export async function uploadBackup({ text, counter, challans, day, appVersion })
   return { status: 'uploaded' };
 }
 
+/**
+ * Delete every file this app keeps in his Drive (its hidden app folder), for "Delete
+ * all data". Returns how many there were. Throws if any can't be deleted, so the
+ * phone's data is only erased once Google's is gone.
+ */
+export async function deleteAllFiles() {
+  const ids = [];
+  let page = '';
+  do {
+    const fields = encodeURIComponent('nextPageToken,files(id)');
+    const r = await api(`${API}/files?spaces=appDataFolder&pageSize=100&fields=${fields}${page ? `&pageToken=${encodeURIComponent(page)}` : ''}`);
+    const j = await r.json();
+    ids.push(...(j.files || []).map((f) => f.id));
+    page = j.nextPageToken || '';
+  } while (page);
+  for (const id of ids) {
+    await api(`${API}/files/${id}`, { method: 'DELETE' }).catch((e) => { if (e.message !== 'drive-404') throw e; }); // already gone
+  }
+  return ids.length;
+}
+
 export async function downloadBackup(file) {
   const r = await api(`${API}/files/${file.id}?alt=media`);
   const blob = await r.blob();

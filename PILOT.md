@@ -109,7 +109,9 @@ Then commit and push. The workflow deploys only if the tests pass. His phone dow
 
 **To roll back:** revert the commit and push.
 
-**Hidden tools:** tap the version line at the bottom of Settings 5 times to show demo data, the eval-log export and *erase everything*. Erasing also downloads a safety copy first. Demo bills are numbered from 900001 and never touch his real challan numbers.
+**Delete all data:** **Settings → Data → બધો ડેટા કાઢી નાખો** asks for his PIN, then deletes everything on the phone and, if Google is linked, every backup in his Drive. Show him it exists, and make sure he understands it can't be undone: it's for a phone he's giving away or a fresh start, not for fixing a mistake (that's **Void**). Deleting from Google needs internet; offline, he can still delete from the phone only.
+
+**Hidden tools:** tap the version line at the bottom of Settings 5 times to show demo data, the eval-log export and *erase everything* (phone only; it downloads a safety copy first). Demo bills are numbered from 900001 and never touch his real challan numbers.
 
 ## 7. Google Drive backup setup (one time, about 10 minutes, ₹0)
 

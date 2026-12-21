@@ -121,7 +121,7 @@ test('every app file is in the offline cache list', () => {
 
 // ------------------------------------------------------------ PIN lock
 
-import { hashSecret, checkSecret, newSalt, newRecoveryCode, formatRecovery, pinSettings, pinIsOn, NO_PIN } from '../js/lock.js';
+import { hashSecret, checkSecret, newSalt, newRecoveryCode, formatRecovery, pinSettings, pinIsOn, NO_PIN, verifyPin } from '../js/lock.js';
 
 test('PIN: salted hash, checked correctly, never stored in the clear', async () => {
   const salt = newSalt();
@@ -138,6 +138,28 @@ test('PIN: salted hash, checked correctly, never stored in the clear', async () 
   assert.ok(!pinIsOn({ ...s, ...NO_PIN }));
 });
 
+test('PIN asked before deleting all data: same tries and wait as the lock screen', async () => {
+  const store = new Map();
+  const saved = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) },
+  });
+  try {
+    const s = await pinSettings('2580', '12345678');
+    assert.equal(await verifyPin('2580', s), '');                    // right: nothing to show
+    assert.match(await verifyPin('1111', s), /4 tries left|4 પ્રયાસ/);
+    for (let i = 0; i < 4; i++) await verifyPin('1111', s);           // 5 wrong in all
+    const wait = await verifyPin('2580', s);                         // even the right PIN waits now
+    assert.match(wait, /30|seconds|સેકન્ડ/);
+    store.clear();
+    assert.equal(await verifyPin('2580', s), '');
+    assert.notEqual(await verifyPin('2580', { ...s, ...NO_PIN }), ''); // no PIN set: never "right"
+  } finally {
+    if (saved) Object.defineProperty(globalThis, 'localStorage', saved); else delete globalThis.localStorage;
+  }
+});
+
 test('recovery code: 8 digits, shown as 4-4', () => {
   const c = newRecoveryCode();
   assert.match(c, /^\d{8}$/);
@@ -146,7 +168,7 @@ test('recovery code: 8 digits, shown as 4-4', () => {
 
 // ------------------------------------------------------------ Google Drive rules
 
-import { planUpload, bestBackup, backupName } from '../js/gdrive.js';
+import { planUpload, bestBackup, backupName, signIn, signOut, deleteAllFiles } from '../js/gdrive.js';
 
 const f = (day, counter, id = day) => ({ id, name: backupName(day), modifiedTime: `${day}T20:00:00Z`, appProperties: { counter: String(counter) } });
 
@@ -171,4 +193,41 @@ test('Drive: restore offers the backup with the most bills', () => {
   // a newer file with fewer bills (e.g. from a reset phone) must not win
   assert.equal(bestBackup([f('2026-12-18', 3, 'reset'), f('2026-12-17', 412, 'good')]).id, 'good');
   assert.equal(bestBackup([]), null);
+});
+
+test('Drive: "Delete all data" deletes every file in the app folder, page by page', async () => {
+  const calls = [];
+  let failDelete = null;
+  const savedFetch = globalThis.fetch;
+  globalThis.window = { google: { accounts: { oauth2: {
+    initTokenClient: ({ callback }) => ({ requestAccessToken: () => callback({ access_token: 'tok', expires_in: 3600 }) }),
+    hasGrantedAllScopes: () => true,
+    revoke: (tok, done) => { calls.push(`revoke ${tok}`); done?.(); },
+  } } } };
+  globalThis.fetch = async (url, opts = {}) => {
+    const u = new URL(url);
+    const method = opts.method || 'GET';
+    calls.push(`${method} ${u.pathname.split('/').pop()}${u.searchParams.get('pageToken') ? ` page ${u.searchParams.get('pageToken')}` : ''}`);
+    assert.equal(opts.headers.Authorization, 'Bearer tok');
+    if (method === 'GET') {
+      assert.equal(u.searchParams.get('spaces'), 'appDataFolder');            // only this app's hidden folder
+      return Response.json(u.searchParams.get('pageToken') ? { files: [{ id: 'c' }] } : { files: [{ id: 'a' }, { id: 'b' }], nextPageToken: 'p2' });
+    }
+    const id = u.pathname.split('/').pop();
+    if (id === failDelete) return new Response('', { status: 500 });
+    return new Response(null, { status: id === 'b' ? 404 : 204 });              // b: already gone, fine
+  };
+  try {
+    await signIn('owner@example.com');
+    assert.equal(await deleteAllFiles(), 3);
+    assert.deepEqual(calls, ['GET files', 'GET files page p2', 'DELETE a', 'DELETE b', 'DELETE c']);
+    failDelete = 'c';                                                         // Google fails halfway: say so
+    await assert.rejects(deleteAllFiles(), /drive-500/);
+    signOut();
+    assert.equal(calls.at(-1), 'revoke tok');
+    await assert.rejects(deleteAllFiles(), /no-token/);                        // signed out: nothing is sent
+  } finally {
+    globalThis.fetch = savedFetch;
+    delete globalThis.window;
+  }
 });

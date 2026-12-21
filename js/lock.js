@@ -58,6 +58,28 @@ function fails() {
 function setFails(f) { try { localStorage.setItem(FAIL_KEY, JSON.stringify(f)); } catch { /* ignore */ } }
 const waitLeft = () => Math.max(0, fails().until - Date.now());
 
+/** A wrong PIN or code: count it, and say how many tries are left or how long to wait. */
+function failMessage(text) {
+  const f = fails();
+  f.n += 1;
+  if (f.n >= FREE_TRIES) f.until = Date.now() + COOLDOWN_MS;
+  setFails(f);
+  const left = FREE_TRIES - f.n;
+  return left > 0 ? `${text} · ${t('pin_tries_left', { n: left })}` : t('pin_wait', { s: COOLDOWN_MS / 1000 });
+}
+
+/**
+ * The PIN asked outside the lock screen (before deleting all data), with the same
+ * tries and wait, so it can't be guessed there instead. Returns '' when it is right,
+ * else the message to show.
+ */
+export async function verifyPin(pin, settings) {
+  const left = waitLeft();
+  if (left) return t('pin_wait', { s: Math.ceil(left / 1000) });
+  if (await checkSecret(pin, settings?.pinSalt, settings?.pinHash)) { setFails({ n: 0, until: 0 }); return ''; }
+  return failMessage(t('pin_wrong'));
+}
+
 // ---------------------------------------------------------------- keypad
 
 export function keypadHTML(length = PIN_LENGTH) {
@@ -147,14 +169,7 @@ export function showLock({ settings, onUnlock }) {
     keypad.reset(t('pin_wait', { s: Math.ceil(left / 1000) }), true);
     return true;
   };
-  const failed = (text) => {
-    const f = fails();
-    f.n += 1;
-    if (f.n >= FREE_TRIES) f.until = Date.now() + COOLDOWN_MS;
-    setFails(f);
-    const left = FREE_TRIES - f.n;
-    return left > 0 ? `${text} · ${t('pin_tries_left', { n: left })}` : t('pin_wait', { s: COOLDOWN_MS / 1000 });
-  };
+  const failed = failMessage;
 
   const pinView = () => {
     pad?.destroy();
