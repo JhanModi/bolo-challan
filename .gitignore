@@ -2,3 +2,6 @@ dist/
 node_modules/
 .claude/
 *.log
+
+.vercel
+.env*

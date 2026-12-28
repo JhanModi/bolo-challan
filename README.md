@@ -30,11 +30,14 @@ npm run build
 
 This copies the app into `dist/`, fails if the service worker's offline list is missing a file, and stamps the service worker with a hash of every file, so any change reaches the phone as an update.
 
-1. Push this folder to a GitHub repo, then go to **Settings → Pages → Source: GitHub Actions**. `.github/workflows/pages.yml` runs the tests, builds and publishes on every push to `main`.
-2. On his Android phone, open the Pages URL in **Chrome** and choose **⋮ → Install app**.
-3. Allow the microphone the first time he taps the mic.
+It is hosted in two places, both free, both rebuilt on every push to `main`:
+- **Vercel:** https://bolo-challan.vercel.app. `vercel.json` runs the tests, builds `dist/`, never caches `sw.js`, and adds basic security headers. `.vercelignore` keeps local files (`.claude/`, `.env*`) out of the upload. The project is linked to this GitHub repo, so a push deploys; `vercel deploy --prod` deploys the working folder by hand.
+- **GitHub Pages:** https://jhanmodi.github.io/bolo-challan/. `.github/workflows/pages.yml` runs the tests, builds and publishes.
 
-Voice needs HTTPS and Chrome. GitHub Pages provides HTTPS. **Keep the URL fixed:** the data is stored per web address. The full hand-over checklist is in [PILOT.md](PILOT.md).
+1. On his Android phone, open **one** of the URLs in **Chrome** and choose **⋮ → Install app**.
+2. Allow the microphone the first time he taps the mic.
+
+Voice needs HTTPS and Chrome; both hosts provide HTTPS. **Keep the URL fixed:** the data is stored per web address, so bills made on the Vercel URL don't show on the GitHub Pages one, or the other way round. To move to the other URL, back up (Google Drive or the backup file) and restore there. Google sign-in works only on the addresses listed in the OAuth client (see [PILOT.md](PILOT.md) section 7). The full hand-over checklist is in [PILOT.md](PILOT.md).
 
 ## The ₹0 stack
 

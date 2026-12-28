@@ -1,0 +1,8 @@
+# Upload only what the build needs (vercel.json runs the tests, then builds dist/)
+.claude
+.github
+.vercel
+dist
+node_modules
+*.log
+.env*

@@ -93,7 +93,17 @@ Then open **Report** on his phone (or have him send a screenshot):
 
 ## 6. Deploying and updating (₹0)
 
-**First time:** create a GitHub repository, push this folder, then go to **Settings → Pages → Source: GitHub Actions**. The workflow in `.github/workflows/pages.yml` runs the tests, builds `dist/` and publishes it. Your URL will be `https://<user>.github.io/<repo>/`.
+**Where it's hosted:** on every push to `main`, two free hosts rebuild it after running the tests:
+- **Vercel:** https://bolo-challan.vercel.app. The Vercel project `bolo-challan` is linked to the GitHub repo, and `vercel.json` holds the build settings.
+- **GitHub Pages:** https://jhanmodi.github.io/bolo-challan/, through `.github/workflows/pages.yml`.
+
+Install **one** of them on his phone and keep it. The data lives under that address, so switching later means a backup and a restore. Vercel is the shorter URL to type.
+
+To deploy the working folder to Vercel without pushing (logged in with `vercel login`):
+
+```powershell
+vercel deploy --prod
+```
 
 **Every update:**
 
@@ -127,7 +137,7 @@ Do this with **your** Google account. It creates the app's sign-in identity, an 
 5. **Data access → Add or remove scopes**: add `https://www.googleapis.com/auth/drive.appdata` and `https://www.googleapis.com/auth/userinfo.email`, then save.
 6. **Clients → Create client**:
    - Application type: **Web application**, name **Bolo Challan web**.
-   - **Authorized JavaScript origins:** add `https://jhanmodi.github.io` (origin only, no `/bolo-challan` path). Add `http://localhost:5173` too, to test on your computer.
+   - **Authorized JavaScript origins:** add `https://bolo-challan.vercel.app` and `https://jhanmodi.github.io` (origins only, no path). Add `http://localhost:5173` too, to test on your computer. An address missing here gets Google's "origin_mismatch" error when he taps the Google button. To add one later, open the client in **Clients**, add the origin, and save. It can take a few minutes to start working.
    - Leave redirect URIs empty, and click **Create**.
 7. Copy the **Client ID** (it ends in `.apps.googleusercontent.com`) into `js/config.js`:
 
